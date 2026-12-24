@@ -1,0 +1,123 @@
+// Copyright 2026 Azahar for HarmonyOS NEXT Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { fileUri } from '@kit.CoreFileKit';
+
+const SUPPORTED_EXTENSIONS: string[] = ['.3ds', '.cci', '.cxi', '.3dsx'];
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  const units: string[] = ['B', 'KB', 'MB', 'GB'];
+  let value: number = bytes;
+  let unitIdx: number = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  if (unitIdx === 0) {
+    return `${Math.round(value)} ${units[unitIdx]}`;
+  }
+  const decimals: number = value >= 100 ? 0 : (value >= 10 ? 1 : 2);
+  return `${value.toFixed(decimals)} ${units[unitIdx]}`;
+}
+
+export function formatLastPlayed(timestampMs: number): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+    return '尚未游玩';
+  }
+  const now: number = Date.now();
+  const diffMs: number = Math.max(0, now - timestampMs);
+  const diffMin: number = Math.floor(diffMs / 60000);
+  if (diffMin < 1) {
+    return '刚刚游玩';
+  }
+  if (diffMin < 60) {
+    return `${diffMin} 分钟前`;
+  }
+  const diffHours: number = Math.floor(diffMin / 60);
+  if (diffHours < 24) {
+    return `${diffHours} 小时前`;
+  }
+  const diffDays: number = Math.floor(diffHours / 24);
+  if (diffDays < 7) {
+    return `${diffDays} 天前`;
+  }
+  const d: Date = new Date(timestampMs);
+  const year: number = d.getFullYear();
+  const month: string = (d.getMonth() + 1).toString().padStart(2, '0');
+  const day: string = d.getDate().toString().padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getLowerExtension(fileName: string): string {
+  const clean: string = fileName.split('?')[0];
+  const dotIdx: number = clean.lastIndexOf('.');
+  if (dotIdx < 0 || dotIdx === clean.length - 1) {
+    return '';
+  }
+  return clean.substring(dotIdx).toLowerCase();
+}
+
+export function isSupportedRomFileName(fileName: string): boolean {
+  const ext: string = getLowerExtension(fileName);
+  return SUPPORTED_EXTENSIONS.indexOf(ext) >= 0;
+}
+
+export function extractFileNameFromUri(uri: string): string {
+  try {
+    const parsed: fileUri.FileUri = new fileUri.FileUri(uri);
+    const name: string = parsed.name;
+    if (name.length > 0) {
+      return safeDecodeURIComponent(name);
+    }
+  } catch {
+    // Fallback to string parsing for non-standard or raw paths
+  }
+  const withoutQuery: string = uri.split('?')[0];
+  const lastSlash: number = Math.max(withoutQuery.lastIndexOf('/'), withoutQuery.lastIndexOf('\\'));
+  const rawName: string = lastSlash >= 0 ? withoutQuery.substring(lastSlash + 1) : withoutQuery;
+  return safeDecodeURIComponent(rawName);
+}
+
+export function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function normalizeFormatBadge(format: string, fileName: string): string {
+  const trimmed: string = format.trim().toUpperCase();
+  if (trimmed.length > 0 && trimmed !== 'UNKNOWN') {
+    return trimmed;
+  }
+  const ext: string = getLowerExtension(fileName);
+  if (ext.length > 1) {
+    return ext.substring(1).toUpperCase();
+  }
+  return 'ROM';
+}
+
+export function stripFileExtension(fileName: string): string {
+  const dotIdx: number = fileName.lastIndexOf('.');
+  if (dotIdx <= 0) {
+    return fileName;
+  }
+  return fileName.substring(0, dotIdx);
+}
+
+/**
+ * Deterministic 32-bit FNV-1a hash formatted as fixed 8-char hex string.
+ * Safe for use as Preferences entry IDs and PNG icon cache file names.
+ */
+export function hashStringId(input: string): string {
+  let hash: number = 0x811c9dc5;
+  for (let i: number = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}

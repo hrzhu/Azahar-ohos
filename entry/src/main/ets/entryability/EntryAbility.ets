@@ -14,6 +14,7 @@ export default class EntryAbility extends UIAbility {
         azaharNapi.initEnv(this.context.filesDir, this.context.resourceManager);
       AppStorage.setOrCreate<string>('azahar_default_rom_path', defaultRomPath);
       AppStorage.setOrCreate<string>('azahar_files_dir', this.context.filesDir);
+      AppStorage.setOrCreate<string>('azahar_cache_dir', this.context.cacheDir);
       hilog.info(DOMAIN, TAG, 'Azahar sandbox ready, defaultRom=%{public}s', defaultRomPath);
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Failed to initialize Azahar env: %{public}s', JSON.stringify(err));
