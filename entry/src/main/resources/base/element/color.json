@@ -3,6 +3,38 @@
     {
       "name": "start_window_background",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "smoke_page_bg",
+      "value": "#F1F3F5"
+    },
+    {
+      "name": "smoke_card_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "smoke_input_bg",
+      "value": "#F1F3F5"
+    },
+    {
+      "name": "smoke_text_primary",
+      "value": "#182431"
+    },
+    {
+      "name": "smoke_text_secondary",
+      "value": "#66182431"
+    },
+    {
+      "name": "smoke_accent",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "smoke_danger",
+      "value": "#E84026"
+    },
+    {
+      "name": "smoke_error_bg",
+      "value": "#1AE84026"
     }
   ]
 }

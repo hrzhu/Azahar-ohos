@@ -114,6 +114,13 @@ target_compile_options(citra_core PRIVATE
 
 add_library(entry SHARED
     napi_init.cpp
+    core_host/ohos_window.cpp
+    core_host/core_runner.cpp
+)
+
+target_compile_definitions(entry PRIVATE
+    ENABLE_VULKAN
+    ENABLE_OPENGL
 )
 
 target_include_directories(entry PRIVATE
@@ -136,6 +143,7 @@ target_link_libraries(entry PUBLIC
     input_common
     network
     citra_common
+    glad
     libace_napi.z.so
     libace_ndk.z.so
     libnative_window.so
