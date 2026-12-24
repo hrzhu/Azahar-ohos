@@ -114,6 +114,7 @@ target_compile_options(citra_core PRIVATE
 
 add_library(entry SHARED
     napi_init.cpp
+    audio/ohaudio_sink.cpp
     core_host/ohos_window.cpp
     core_host/core_runner.cpp
 )
@@ -150,6 +151,7 @@ target_link_libraries(entry PUBLIC
     libEGL.so
     libGLESv3.so
     libvulkan.so
+    libohaudio.so
     libhilog_ndk.z.so
     librawfile.z.so
 )

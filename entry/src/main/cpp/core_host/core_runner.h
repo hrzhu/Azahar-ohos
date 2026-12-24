@@ -69,6 +69,12 @@ public:
     bool SetGraphicsBackend(GraphicsBackend backend);
     GraphicsBackend GetGraphicsBackend() const;
 
+    /// Runtime OHAudio mute & pause controls
+    void SetAudioMuted(bool muted);
+    bool IsAudioMuted() const;
+    void SetAudioPaused(bool paused);
+    bool IsAudioPaused() const;
+
     /// Starts or stops the dedicated emulation thread for a single .3dsx file.
     bool Start(const std::string& rom_path);
     void Stop();

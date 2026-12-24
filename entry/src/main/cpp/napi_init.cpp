@@ -227,6 +227,50 @@ napi_value StopEmulation(napi_env env, napi_callback_info /*info*/) {
     return MakeUndefined(env);
 }
 
+// setAudioMuted(muted: boolean): void
+napi_value SetAudioMuted(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setAudioMuted requires boolean argument");
+        return nullptr;
+    }
+    bool muted = false;
+    if (napi_get_value_bool(env, argv[0], &muted) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "muted must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetAudioMuted(muted);
+    return MakeUndefined(env);
+}
+
+// isAudioMuted(): boolean
+napi_value IsAudioMuted(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsAudioMuted());
+}
+
+// setAudioPaused(paused: boolean): void
+napi_value SetAudioPaused(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setAudioPaused requires boolean argument");
+        return nullptr;
+    }
+    bool paused = false;
+    if (napi_get_value_bool(env, argv[0], &paused) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "paused must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetAudioPaused(paused);
+    return MakeUndefined(env);
+}
+
+// isAudioPaused(): boolean
+napi_value IsAudioPaused(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsAudioPaused());
+}
+
 // getRuntimeStats(): RuntimeStats
 napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     const auto stats = AzaharOhos::CoreRunner::GetInstance().GetRuntimeStats();
@@ -272,6 +316,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"startEmulation", nullptr, StartEmulation, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"stopEmulation", nullptr, StopEmulation, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setAudioMuted", nullptr, SetAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"isAudioMuted", nullptr, IsAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"isAudioPaused", nullptr, IsAudioPaused, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getRuntimeStats", nullptr, GetRuntimeStats, nullptr, nullptr, nullptr, napi_default,
          nullptr},
     };

@@ -16,6 +16,7 @@
 
 #include <hilog/log.h>
 
+#include "audio/ohaudio_sink.h"
 #include "audio_core/input_details.h"
 #include "audio_core/sink_details.h"
 #include "common/file_util.h"
@@ -339,6 +340,22 @@ GraphicsBackend CoreRunner::GetGraphicsBackend() const {
     return selected_backend_.load(std::memory_order_acquire);
 }
 
+void CoreRunner::SetAudioMuted(bool muted) {
+    AudioCore::OHAudioSink::SetGlobalMuted(muted);
+}
+
+bool CoreRunner::IsAudioMuted() const {
+    return AudioCore::OHAudioSink::IsGlobalMuted();
+}
+
+void CoreRunner::SetAudioPaused(bool paused) {
+    AudioCore::OHAudioSink::SetGlobalPaused(paused);
+}
+
+bool CoreRunner::IsAudioPaused() const {
+    return AudioCore::OHAudioSink::IsGlobalPaused();
+}
+
 void CoreRunner::ApplyPhase1Settings(GraphicsBackend backend) {
     // 1. Strict Phase 1 Redline: Zero JIT / FastInterp only
     Settings::values.use_cpu_jit.SetValue(false);
@@ -353,9 +370,9 @@ void CoreRunner::ApplyPhase1Settings(GraphicsBackend backend) {
         Settings::values.lle_modules.emplace(service_module.name, false);
     }
 
-    // 3. Strict Phase 1 Redline: Pure offline & Null Audio Sink placeholder
-    Settings::values.output_type.SetValue(AudioCore::SinkType::Null);
-    Settings::values.output_device.SetValue("None");
+    // 3. Pure offline & OHAudio low-latency default Sink
+    Settings::values.output_type.SetValue(AudioCore::SinkType::OHAudio);
+    Settings::values.output_device.SetValue("Auto");
     Settings::values.input_type.SetValue(AudioCore::InputType::Null);
     Settings::values.input_device.SetValue("None");
     Settings::values.audio_emulation.SetValue(Settings::AudioEmulation::HLE);
@@ -430,6 +447,7 @@ bool CoreRunner::Start(const std::string& rom_path) {
     }
 
     const GraphicsBackend backend = GetGraphicsBackend();
+    AudioCore::OHAudioSink::SetGlobalPaused(false);
     stop_requested_.store(false, std::memory_order_release);
     system_fps_.store(0.0, std::memory_order_relaxed);
     game_fps_.store(0.0, std::memory_order_relaxed);
