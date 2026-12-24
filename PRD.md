@@ -1,0 +1,318 @@
+# Azahar for HarmonyOS NEXT 产品需求文档（PRD）
+
+## 1. 文档元信息与变更记录
+
+| 字段 | 内容 |
+| :--- | :--- |
+| **产品名称（桌面显示名）** | `Azahar`（可在提审前按需调整中文副标题/商店名称） |
+| **包名（`bundleName`）** | `com.hachi.azahar_ohos` |
+| **当前版本目标** | `v1.0.0`（MVP 单机手机版） |
+| **上游核心基准** | [azahar-emu/azahar](https://github.com/azahar-emu/azahar/tree/2127.1.1) Tag `2127.1.1` |
+| **开源协议** | GPLv3+（衍生代码公开发布时需履行对应源码开源义务） |
+| **开发工具链（强制）** | **DevEco Studio `26.0.1`**（工程由该版本手动创建，`hvigor`/OHPM/NDK 均以该版本为准） |
+| **最低兼容版本** | HarmonyOS NEXT **API 20**（Compatible SDK `6.0.0`） |
+| **目标 SDK 与架构** | `targetSdkVersion` 对齐 `26.0.1`，`arm64-v8a`，模块名 `entry`，向导选 `Toolchain Default`（由 CMake 统一强制 `C++20`） |
+| **真机验证基线** | HarmonyOS 7.0.0（API 26）手机真机 + `hdc` 调试（兼顾 API 20 向后兼容审查） |
+| **目标设备形态** | v1.0 仅适配 **手机（`phone`）**，支持竖屏与横屏 |
+| **AI 协作模型体系** | **纯 Gemini 体系**（高推理主力档 + 高性价比快跑档按模块分工） |
+| **文档维护规则** | 任何需求新增、删减或架构变更，**必须先更新本文档并单独提交**，再修改代码 |
+
+### 变更记录
+
+| 日期 | 版本 | 变更内容 | 提交说明 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-24 | v1.0.0 | 初始化 PRD：锁定 Azahar `2127.1.1`、API 20、FastInterp 无 JIT、纯离线单机、双 Skill 约束与 Git 提交规范 | `docs(prd): 初始化 Azahar 鸿蒙版 v1.0 PRD` |
+| 2026-12-24 | v1.0.1 | 明确写入 **DevEco Studio `26.0.1`** 开发环境约束，并补充手动 `Native C++` 工程基线（`entry` 模块） | `docs(prd): 明确 DevEco Studio 26.0.1 开发环境与工程基线` |
+| 2026-12-24 | v1.0.2 | 确认向导 C++ 标准选 `Toolchain Default`（由 CMake 统一强制 `C++20`）；锁定纯 Gemini 分档模型策略并更新 Commit 示例 | `docs(prd): 锁定 Toolchain Default 基线与纯 Gemini 模型分工策略` |
+
+---
+
+## 2. 项目背景、目标与核心技术决策
+
+### 2.1 项目背景
+将开源 Nintendo 3DS 模拟器 **Azahar `2127.1.1`** 移植至 HarmonyOS NEXT 手机端，提供原生 ArkUI 交互体验与可用的本地离线游玩能力。
+
+### 2.2 核心决策与取舍理由
+1. **首版禁用 JIT，采用 FastInterp 软件解释器**
+   - HarmonyOS NEXT 默认限制应用申请可写可执行匿名内存（`ALLOW_WRITABLE_CODE_MEMORY` 属受限 ACL 权限，审批存在不确定性）。
+   - Azahar `2127` 系列针对 iOS 无 JIT 环境引入了高性能解释器 **FastInterp**，底层为纯软件实现，不依赖平台私有 API，且与鸿蒙 NDK（Clang/LLVM + ARM64）同源。
+   - **决策**：v1.0 关闭 Dynarmic JIT，默认启用 FastInterp 并开启 `-O3` 与 ThinLTO，彻底绕开受限内存 ACL 权限审批。
+2. **完全离线单机化（合规与上架优先）**
+   - 移除全部联网、联机房间、遥测、在线更新与 Discord RPC 功能，`module.json5` 不声明 `ohos.permission.INTERNET`。
+   - **目的**：满足华为应用市场（AppGallery Connect）「单机 APP」申报条件，通常可豁免耗时的工信部 APP 备案流程，同时大幅降低审核阻力。
+3. **双图形后端保底（Vulkan + OpenGL ES 3.2）**
+   - 麒麟 Maleoon GPU 架构较新，复杂模拟器渲染在部分驱动版本下可能出现着色器或扩展兼容异常。
+   - **决策**：同时编译并接入 Vulkan 与 OpenGL ES 3.2，默认 Vulkan，允许用户在设置内一键切回 OpenGL ES 3.2。
+4. **原生音频与外设接口**
+   - 音频放弃 Cubeb/OpenAL/Oboe，直接使用鸿蒙 NDK **OHAudio** 实现轻量级低延迟 PCM 输出。
+   - 物理手柄直接接入 API 20 **Game Controller Kit C API**。
+
+---
+
+## 3. 前置工程约束与 AI 协作规范（Antigravity 必读）
+
+> **强制要求**：在每个 Phase 动手编写代码或修改构建脚本之前，必须先核查并遵守以下所有规范。
+
+### 3.1 开发环境与工程基线（DevEco Studio `26.0.1`）
+1. **IDE 与工具链版本锁定**：本项目使用 **DevEco Studio `26.0.1`** 进行开发、Sync、构建与真机调试。
+   - 所有工程配置文件（`hvigor/hvigor-config.json5`、`build-profile.json5`、`modelVersion`、`externalNativeOptions`、`oh-package.json5` 等）**必须严格兼容 DevEco Studio `26.0.1`**。
+   - 禁止擅自修改、降级或套用早期 DevEco Studio（如 4.x / 5.x）的旧字段与已废弃构建语法。
+   - 命令行验证（如 `hvigorw`、`ohpm`、CMake/NDK、`hdc`）需与 DevEco Studio `26.0.1` 配套工具链保持一致；若当前代理环境中无法直接调用 GUI Sync，修改配置后必须明确列出需要开发者在 DevEco Studio `26.0.1` 中执行的验证步骤。
+2. **基于现有手动工程增量开发**：
+   - 工程由开发者在 DevEco Studio `26.0.1` 中通过 **`Native C++`** 模板手动创建：`bundleName` 为 `com.hachi.azahar_ohos`，`moduleName` 为 `entry`，Compatible SDK 为 `6.0.0（API 20）`，设备类型仅 `Phone`，C++ 标准在向导中选择 **`Toolchain Default`**（因向导未提供 `C++20` 选项）。
+   - Phase 1 须核查 `entry/build-profile.json5` 的 `cppFlags` 不含冲突的旧 `-std=` 参数，并在顶层 `CMakeLists.txt` 中统一强制开启 `C++20`（`set(CMAKE_CXX_STANDARD 20)`）。
+   - **禁止推倒重建或覆盖 IDE 生成的基础工程脚手架**，必须在现有模板上做增量修改；默认模板生成的共享库名（`libentry.so`）如在 Phase 1 重构为 `libazahar_ohos.so`，必须同步更新 `CMakeLists.txt`、`oh-package.json5`、`index.d.ts` 与全部 ArkTS 引用。
+3. **双版本边界意识**：
+   - 虽然开发 IDE 与真机为 `26.0.1` / HarmonyOS 7.0.0（API 26），但最低兼容版本锁定为 **API 20（`6.0.0`）**。接入任何系统 API 或 NDK C API 时必须核查 `@since 20` 标记，避免误用高于 API 20 且未做版本判定的接口。
+
+### 3.2 本地 Skill 规范约束
+1. **鸿蒙开发规范**：参考本地工程目录中已安装的 [`harmony-next.skills`](https://github.com/linhay/harmony-next.skills)
+   - 严格遵守 ArkTS / ArkUI 语法约束、Stage 模型生命周期、API 20 可用接口边界与 N-API / NDK 安全实践。
+2. **UI 与视觉设计规范**：参考本地工程目录中已安装的 [`HarmonyOS-Design`](https://github.com/dososo/HarmonyOS-Design)
+   - 遵循鸿蒙原生组件视觉语言、字体层级、留白栅格、深浅色模式自适应、系统避让区（状态栏/挖孔屏/底部导航条）以及弹窗与过渡动效规范。
+3. **信息架构参考**：功能布局与操作逻辑参考 **Azahar Android 端**（游戏库入口、设置分组逻辑、游戏内悬浮菜单、虚拟手柄分布 ergonomics），但在视觉皮肤和交互控件上需原生化适配鸿蒙设计语言，避免生硬的“安卓移植感”。
+
+### 3.3 Git 仓库与提交流程规范
+1. **仓库与子模块**
+   - 工程根目录由 Git 管理，配齐 `.gitignore`（排除 `build/`、`.cxx/`、`oh_modules/`、`local.properties`、签名密钥与临时 `.p7b/.cer` 文件、测试 ROM 等大文件）。
+   - Azahar `2127.1.1` 作为 Git Submodule 挂载于 `third_party/azahar`，锁定具体 tag/commit；尽量通过顶层 CMake 与胶水层隔离改动，若确需修改上游源码（如 `#ifdef __OHOS__` 最小补丁），必须清晰记录补丁范围，禁止混入无关格式化改动。
+2. **PRD 先行（变更留痕）**
+   - 开发过程中如遇需求增删、范围调整、架构变更或兼容性妥协，**必须先更新本 `PRD.md`（含变更记录表）并独立提交**，再实施对应代码改动。
+3. **按功能分步原子提交**
+   - 禁止将整个 Phase 的所有变更打包成一个巨大的 Commit。
+   - 必须按独立功能点或模块分步验证、分步提交（例如：CMake 裁剪、musl 编译适配、XComponent 窗口桥接、OHAudio Sink、文件导入、虚拟手柄等各自独立提交）。
+4. **Commit Message 格式（必须标注模型）**
+   - 统一使用 Conventional Commits 格式，并在**结尾明确标注当前执行该次提交的 Gemini 模型名称**：
+     ```text
+     <type>(<scope>): <简洁中文描述> [model: <实际执行模型名>]
+     ```
+   - 合法 `<type>`：`docs` / `build` / `feat` / `fix` / `refactor` / `perf` / `test` / `chore`。
+   - 示例：
+     ```text
+     docs(prd): 更新渲染后端默认策略与回退逻辑 [model: Gemini 3.5 Flash]
+     build(ndk): 配置 API 20 arm64-v8a 与 FastInterp ThinLTO 裁剪 [model: Gemini 4 Neon]
+     feat(audio): 接入 OHAudio 低延迟音频输出 Sink [model: Gemini 4 Neon]
+     feat(ui): 实现横竖屏双屏布局与安全区避让 [model: Gemini Helium]
+     ```
+
+### 3.4 AI 模型分工策略（纯 Gemini 体系）
+为平衡底层排错稳定性与额度消耗，各阶段按如下分档切换模型（每完成一个原子 Commit 后建议新开上下文，避免冗长编译日志拖累额度）：
+
+| 阶段 | 主力推荐档位 | 省额度切换场景 |
+| :--- | :--- | :--- |
+| **Phase 1：NDK 构建与最小画面跑通** | **高推理主力档**（`Gemini 4 Neon` / `Pro (High)`） | 仅文档与 `.gitignore` 可用 `Flash` / `Helium` |
+| **Phase 2：音画与本地文件闭环** | **高推理主力档**（负责 OHAudio、线程状态机、`fd` 透传） | 基础游戏库列表 UI 与 picker 封装切 `Pro (Low)` / `Flash` |
+| **Phase 3：双屏布局、操控与即时存档** | **前后端拆档**：C++/手柄/存档用 **Neon / Pro (High)**；ArkUI 布局与浮层用 **Pro (Low) / Flash** | 虚拟按键微调、避让区和悬浮菜单交互全用 `Flash` / `Helium` |
+| **Phase 4：设置页、离线合规与回归** | **高性价比快跑档**（`Flash` / `Helium` / `Pro (Low)`） | 仅真机回归遇原生层闪退/内存泄漏时切回 `Neon` / `Pro (High)` |
+
+### 3.5 签名与多端同步说明
+- 发布签名可沿用开发者现有鸿蒙 Release 证书配置（如 `hachi_signing_key`，密钥文件严禁提交至 Git 仓库）。
+- 若在 Linux 宿主与 Windows VM（运行 DevEco Studio `26.0.1`）间通过 Syncthing 同步目录，需留意 `third_party/azahar` 子模块内的符号链接与 `.git` 状态一致性，避免同步冲突覆盖构建缓存或破坏子模块索引。
+
+---
+
+## 4. 产品范围定义（v1.0）
+
+| 维度 | v1.0 必须实现（In-Scope） | v1.0 明确不做（Out-of-Scope） |
+| :--- | :--- | :--- |
+| **设备形态** | 手机（竖屏 + 横屏，含挖孔屏/安全区适配） | 平板、折叠屏展开态专属布局、PC/2in1、手表 |
+| **CPU 核心** | Azahar `2127.1.1` + **FastInterp**（无 JIT） | Dynarmic JIT、`ALLOW_WRITABLE_CODE_MEMORY` ACL |
+| **网络能力** | **纯离线单机**，零网络权限、零账号体系 | 联机大厅、局域网/在线房间、自动更新、遥测、Discord RPC、云存档 |
+| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` | 内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
+| **图形渲染** | Vulkan（默认）与 OpenGL ES 3.2 双后端切换、1x / 2x 内部分辨率 | 自定义后处理着色器包管理、高倍率超分（3x+ 暂不作为宣传保证项）、纹理包替换 |
+| **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
+| **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
+| **存档能力** | 游戏内原生存档（`sdmc`/`nand`）+ 3~5 个快捷即时存档槽位 + 存档目录查看/导出 | 云同步、自动定时快照 |
+| **权限策略** | 零敏感权限（无网络、无相机、无麦克风、无定位、无广泛存储权限） | 任何需弹窗向用户申请的运行时危险权限 |
+
+---
+
+## 5. 系统架构与工程目录规范
+
+### 5.1 分层架构
+- **ArkTS / ArkUI 层（Stage 模型）**：负责应用生命周期、游戏库展示与管理、`DocumentViewPicker` 授权与 URI 持久化、模拟页面 `XComponent` 容器、虚拟手柄浮层、游戏内悬浮菜单、设置页与离线隐私政策弹窗。
+- **N-API 胶水层（`libazahar_ohos.so` 或沿用 `libentry.so`）**：作为 ArkTS 与 C++ 核心之间的唯一通信边界，暴露精简、类型安全的异步/同步控制接口（加载 ROM `fd`、启停/暂停/重置模拟线程、存取即时存档、输入事件注入、图形后端/分辨率/布局配置、FPS 采样回调）。
+- **C++ 核心层（`third_party/azahar` Submodule）**：锁定 `2127.1.1`，通过 CMake 覆写关闭桌面前端（Qt/SDL2）、测试、联网（Web Service/Dedicated Room/Discord RPC）、第三方音频（Cubeb/OpenAL/libusb）和 Dynarmic JIT；在独立的模拟工作线程运行主循环，与 UI 主线程严格解耦。
+- **鸿蒙原生平台适配模块**：
+  - `ohos_window`：封装 `OHNativeWindow*`，实现 `Frontend::EmuWindow` 接口，对接 `VK_OHOS_surface`（Vulkan）和 EGL（GLES 3.2）。
+  - `ohaudio_sink`：基于 `OH_AudioStreamBuilder` 实现 `AudioCore::Sink`。
+  - `ohos_input`：聚合虚拟按键状态、下屏归一化触摸坐标与 Game Controller Kit C API 事件。
+
+### 5.2 目标目录结构
+```text
+azahar-ohos/
+├── PRD.md                            # 产品需求文档（单一事实来源）
+├── .gitignore
+├── third_party/
+│   └── azahar/                       # Git Submodule，锁定 tag 2127.1.1
+├── AppScope/
+│   └── app.json5                     # bundleName: com.hachi.azahar_ohos
+└── entry/
+    ├── build-profile.json5           # DevEco Studio 26.0.1 / arm64-v8a / Release -O3 / c++_shared / ThinLTO
+    └── src/main/
+        ├── module.json5              # deviceTypes: ["phone"]，零敏感权限声明
+        ├── resources/rawfile/
+        │   └── privacy.html          # 本地离线隐私政策静态页
+        ├── cpp/
+        │   ├── CMakeLists.txt        # 顶层裁剪开关 + C++20 + musl 适配 + 引入 submodule
+        │   ├── napi_init.cpp         # N-API 桥接入口
+        │   ├── core_host/            # 模拟线程调度、OHNativeWindow/EmuWindow 适配
+        │   ├── audio/                # OHAudio Sink 实现
+        │   ├── input/                # 虚拟输入、触摸映射与 Game Controller Kit 适配
+        │   └── types/libazahar_ohos/ # index.d.ts 类型声明（若沿用 libentry.so 则保留对应目录名）
+        └── ets/
+            ├── entryability/         # 沙箱目录初始化、横竖屏与沉浸式控制
+            ├── pages/                # Index（游戏库）、EmulationPage、SettingsPage、AboutPage
+            ├── components/           # VirtualPad、InGameMenu、FpsOverlay、PrivacyDialog
+            ├── store/                # 游戏记录与设置持久化（Preferences / RDB）
+            └── utils/                # ROM 选择与 fd 管理、存档目录工具、安全区工具
+```
+
+### 5.3 CMake 裁剪与编译基线
+- **语言标准与 ABI**：在顶层 `CMakeLists.txt` 显式锁定 `C++20`（`set(CMAKE_CXX_STANDARD 20)`、`set(CMAKE_CXX_STANDARD_REQUIRED ON)`）与 `arm64-v8a`，匹配 DevEco Studio `26.0.1`（`Toolchain Default`）生成的 `entry/build-profile.json5` 结构。
+- **必须关闭**：`ENABLE_QT`、`ENABLE_SDL2`、`ENABLE_SDL2_FRONTEND`、`ENABLE_TESTS`、`ENABLE_WEB_SERVICE`、`ENABLE_DEDICATED_ROOM`、`ENABLE_DISCORD_RPC`、`ENABLE_CUBEB`、`ENABLE_OPENAL`、`ENABLE_LIBUSB`、Dynarmic / JIT 相关开关（具体开关名以 `2127.1.1` 根目录 `CMakeLists.txt` 实查为准）。
+- **必须开启**：FastInterp 软件解释器、`ENABLE_VULKAN`、`ENABLE_OPENGL`、`ENABLE_GLES`、内置第三方库（`USE_SYSTEM_LIBS=OFF`，防误引宿主机库）。
+- **musl 与性能优化**：全局定义 `__OHOS__` 与 `VK_USE_PLATFORM_OHOS_KHR`；Release 模式开启 `-O3 -DNDEBUG`，并针对解释器核心尝试启用 `-flto=thin`（如触发链接器兼容性问题需记录实测结论并先更新 PRD）。
+
+---
+
+## 6. 功能需求详述
+
+### FR-01 游戏库与本地文件管理
+1. **ROM 导入**：通过系统 `DocumentViewPicker` 选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件；获取并持久化 URI 访问权限，启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
+2. **元数据解析与展示**：从 ROM 头部提取应用图标（如有）与游戏名称，展示名称、格式标签、文件大小与上次游玩时间；若用户原文件被移动/删除或授权失效，列表项给予友好状态提示并支持重新定位或移除记录。
+3. **列表管理**：支持按最近游玩/名称排序、搜索过滤、长按或菜单移除记录（**仅删除列表引用，不删除用户磁盘原文件**）。
+4. **存档管理**：支持查看与通过系统选择器导出应用沙箱内的游戏存档目录（`sdmc/`、`nand/`）。
+5. **空状态引导**：参考 HarmonyOS-Design 空状态规范，仅提示用户点击导入本地合法备份文件，**严禁内置任何第三方 ROM 下载站链接或获取指引**。
+
+### FR-02 模拟运行与图形渲染
+1. **运行生命周期**：进入模拟页面自动开启沉浸式全屏；支持应用切后台自动暂停模拟与音频输出、回前台平滑恢复（或按用户确认继续）；退出前安全停止工作线程、刷新存档数据并释放 `OHNativeWindow` / OHAudio 资源，防止退出崩溃或存档损坏。
+2. **渲染后端切换**：支持 **Vulkan**（默认）与 **OpenGL ES 3.2** 切换；若初始化 Vulkan 失败，应提示用户并支持回退至 GLES 3.2。
+3. **分辨率与核心策略**：
+   - 支持内部分辨率 `1x`（默认，优先保证 FastInterp 帧率与温控）与 `2x` 切换。
+   - **CECD 默认锁定 HLE 模式**（规避 Azahar `2127` 社区反馈的 FastInterp 下 CECD LLE 导致帧率骤降至个位数的问题），首版屏蔽实验性 LLE 切换入口。
+4. **性能监控浮窗（可选开关）**：支持在角落半透明显示实时 FPS 与当前渲染后端（如 `Vulkan` / `GLES`），默认关闭或轻量展示。
+
+### FR-03 音频输出
+1. 通过鸿蒙 NDK **OHAudio** 实现低延迟音频流输出，支持在设置及游戏内悬浮菜单快捷静音/取消静音。
+2. 正确处理系统音频焦点中断（如来电、闹钟、切换音乐）与耳麦插拔事件，恢复后无持续爆音或线程死锁。
+
+### FR-04 双屏布局与操控输入
+1. **屏幕布局**：
+   - **竖屏模式**：默认上下排列（上屏为主、下屏居中适配），虚拟手柄置于下屏下方或按用户偏好半透明叠加，保证下屏可完整触摸。
+   - **横屏模式**：支持两种预设——「左右并排（主大副小）」与「单屏聚焦（带快速切换按钮）」。
+   - **安全区避让**：严格避让手机刘海/挖孔与底部手势导航条，避免画面关键区或按键被遮挡。
+2. **下屏触控映射**：下屏显示区域内的按压、拖动与抬起事件按准确比例映射到 3DS 触摸屏坐标，在布局切换及横竖屏旋转后坐标映射保持一致。
+3. **虚拟手柄浮层**：
+   - 包含：Circle Pad（模拟摇杆）、D-Pad（十字键）、A/B/X/Y、L/R/ZL/ZR、Start/Select、以及「模拟吹气（Blow）」快捷键。
+   - 支持调整按键不透明度、开启/关闭触感反馈（轻震动）、手动显示/隐藏虚拟浮层。
+4. **物理手柄支持**：
+   - 基于 API 20 **Game Controller Kit C API** 支持主流蓝牙/USB 手柄即连即用。
+   - 检测到手柄连接并有输入时，自动隐藏虚拟手柄浮层（支持在菜单手动重新打开）；提供基础键位映射界面。
+
+### FR-05 游戏内悬浮菜单与即时存档
+1. 提供不遮挡主要视角的快捷呼出按钮（及系统侧滑返回确认拦截，防误触直接退出丢进度）。
+2. 菜单项参考 Azahar Android 端分组逻辑，保持精简：
+   - **继续游戏** / **暂停** / **重启游戏** / **退出到游戏库**
+   - **即时存档（Save States）**：至少提供 **3~5 个快捷槽位**，展示保存时间戳（可选缩略图），支持一键保存与读取，覆盖已有槽位前提供轻量确认提示。
+   - **快捷操作**：双屏布局切换、音频静音、显示/隐藏虚拟按键、显示/隐藏 FPS 浮窗。
+
+### FR-06 设置页
+参考 Azahar Android 端分组与 HarmonyOS-Design 原生分组列表规范，仅保留高频项并持久化存储：
+- **图形**：渲染后端（Vulkan / OpenGL ES 3.2）、内部分辨率（1x / 2x）、帧率限制开关、显示 FPS 浮窗。
+- **音频**：启用音频（总开关）。
+- **操控与显示**：默认屏幕布局偏好（竖屏/横屏预设）、虚拟按键不透明度、触感反馈、连接手柄自动隐藏虚拟按键。
+- **数据管理**：存档目录查看/导出、清空本地游戏库索引（二次确认，不删原文件）。
+- **关于与合规**：版本号、隐私政策查阅入口（打开本地 `rawfile/privacy.html`）、开源许可声明（明确基于 Azahar `2127.1.1`、GPLv3+ 协议与源码仓库地址）、第三方组件致谢。
+
+### FR-07 首次启动隐私合规
+1. 首次冷启动弹出基于 HarmonyOS-Design 规范的隐私政策弹窗，加载本地打包的 `rawfile/privacy.html`，**在纯飞行模式/无网络状态下可完整查阅正文**。
+2. 弹窗清晰说明：本应用为纯离线单机工具，不联网、不收集或上传任何个人信息，所有游戏记录与存档仅保存在本地沙箱；提供「同意」与「退出应用」按钮，同意状态持久化。
+
+---
+
+## 7. 非功能性需求
+
+| 类别 | 要求说明 |
+| :--- | :--- |
+| **性能基线** | 开启 `-O3` + ThinLTO（如兼容）；多数轻量及中等负载 3DS 游戏/Homebrew 在 API 20~26 主流麒麟真机 `1x` 分辨率下有望获得相对流畅的可玩体验，避免因解释器循环未优化造成明显掉帧。 |
+| **稳定性与内存** | 模拟核心运行于独立线程，UI 保持响应；连续运行、横竖屏旋转、切前后台、重复进出游戏 10 次以上无内存泄漏式闪退或句柄泄漏。 |
+| **热管理与功耗** | FastInterp 较 JIT CPU 负载更高，默认采用 `1x` 分辨率并开启帧率限制，减少无意义的空转耗电与过热降频。 |
+| **视觉与交互体验** | 完整适配浅色/深色模式、字体缩放安全布局与安全区避让；页面层级与间距符合 HarmonyOS-Design。 |
+| **权限与安全** | `module.json5` 严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 等非必要或敏感权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
+| **开源与商店合规** | 严格遵循 GPLv3+ 义务（公开发布包时同步提供对应衍生源码获取方式）；应用内零商业 ROM/BIOS/密钥；上架截图与演示素材仅使用开源自制程序（Homebrew）。 |
+
+---
+
+## 8. 已知风险与规避预案
+
+| 风险项 | 风险等级 | 影响 | 规避与降级预案 |
+| :--- | :---: | :--- | :--- |
+| **麒麟 Maleoon GPU 驱动兼容问题** | 高 | Vulkan 渲染花屏、闪退或着色器编译失败 | Phase 1 真机优先实测 Vulkan 与 GLES 3.2 双后端；保留一键切换开关及初始化失败自动回退提示。 |
+| **FastInterp 在重负载 3D 游戏下帧率不足/发热** | 中高 | 部分大型游戏掉帧或降频 | 默认锁定 `1x` 分辨率、CECD HLE、开启 `-O3` 与 ThinLTO；如某版本 NDK 下 ThinLTO 异常，先验证普通 `-O3` 稳定基线并记录对比数据。 |
+| **musl libc 与 Android 假设差异** | 中 | `2127.1.1` 及内置依赖在鸿蒙 NDK 下编译报错 | Phase 1 专门梳理 `#ifdef __ANDROID__` / `#ifdef __OHOS__` 差异与缺失头文件，尽量不直接改动无关上游逻辑。 |
+| **断网审核驳回** | 中 | 隐私政策外链打不开、启动检测网络报错 | 所有隐私政策静态页打包进 `rawfile`；彻底移除网络初始化与联网检查逻辑；提审前在**飞行模式**完成全链路验证。 |
+| **API 20 向后兼容性误用** | 中 | 在 API 26 真机跑通但低版本 API 20 闪退 | 严格执行 `harmony-next.skills` 检查，所有新增系统 API 核对 `@since 20` 标记；高版本接口需加版本保护或替代方案。 |
+| **软著与 GPLv3+ 合规边界** | 中 | 商店资质与开源义务冲突 | 提前确认华为 AGC 个人/企业主体上架所需的软著/版权材料要求，确保自身 UI/平台适配层原创性与 GPLv3+ 源码公开方案合规。 |
+
+---
+
+## 9. 分阶段开发里程碑与验收标准
+
+> 每个 Phase 完成后需经真机验证通过再推进下一 Phase；**禁止跨阶段混提交**。
+
+### Phase 1：NDK 交叉编译与最小真机画面跑通（高风险先行）
+- **推荐模型**：Gemini 高推理主力档（`Gemini 4 Neon` / `Pro (High)`）。
+- **前置动作**：核查本地 `harmony-next.skills` 与 `HarmonyOS-Design`；确认当前工程由 **DevEco Studio `26.0.1`** 手动创建的 `Native C++` 骨架（`entry` 模块、`Toolchain Default`）状态正常；初始化 Git、`.gitignore` 与 `third_party/azahar`（Tag `2127.1.1`）；提交本 `PRD.md`。
+- **核心目标**：
+  1. 在保留 DevEco Studio `26.0.1` 工程脚手架兼容性的前提下，完成 `build-profile.json5` 与顶层 `CMakeLists.txt` 裁剪（API 20、`arm64-v8a`、CMake 统一强制 `C++20`、无 JIT、FastInterp、无联网、无桌面前端/冗余音频）。
+  2. 解决 musl libc 编译报错，产出可链接的原生共享库（`libazahar_ohos.so` 或统一后的 `libentry.so`）。
+  3. 编写最简 `ohos_window` 与 `XComponent` 测试页，加载内置或测试路径下的开源 `.3dsx` Homebrew 程序。
+- **建议原子 Commit 拆分**：`docs(prd)` → `chore(git)` → `build(ndk)` → `fix(core)`（musl 适配）→ `feat(render)`（XComponent/EmuWindow 桥接）。
+- **验收标准**：
+  - DevEco Studio `26.0.1` 零错误 Sync 并构建出 Release/Debug HAP（`arm64-v8a`）。
+  - HarmonyOS 真机（`hdc` 安装）打开后不闪退，能正常渲染开源 `.3dsx` 画面帧。
+  - 明确记录 Vulkan 与 GLES 3.2 在当前真机上的实测可用性与基础帧率。
+
+### Phase 2：音画与本地文件闭环（可玩原型）
+- **推荐模型**：C++ 核心（OHAudio / 线程 / `fd`）用高推理主力档；基础游戏库列表 UI 切快跑档。
+- **核心目标**：
+  1. 接入 `OHAudio` 音频输出（含暂停/静音/前后台焦点恢复）。
+  2. 实现 `DocumentViewPicker` 导入 ROM、持久化 URI 授权、`fd` 透传读取与基础游戏列表。
+  3. 完善独立模拟线程的启停、暂停、恢复、重启与安全退出状态机，确保 `sdmc`/`nand` 原生存档读写正常。
+- **建议原子 Commit 拆分**：`feat(audio)` → `feat(storage)`（picker/fd/持久化）→ `feat(core)`（线程生命周期与存档）→ `feat(ui)`（基础游戏库页面）。
+- **验收标准**：
+  - 可导入未加密测试 ROM（至少覆盖 `.3dsx` 与 `.3ds`/`.cci` 其一），音画基本同步、无持续爆音。
+  - 切后台再回来可恢复运行；正常退出重进后游戏原生存档完整保留。
+
+### Phase 3：双屏布局、操控体系与即时存档
+- **推荐模型**：先用高推理主力档做 Game Controller Kit C API、触摸映射与即时存档接口；再切快跑档做双屏布局、虚拟浮层与悬浮菜单。
+- **核心目标**：
+  1. 参照 Azahar Android 架构与 `HarmonyOS-Design` 完成竖屏/横屏双屏布局与安全区避让。
+  2. 完成下屏触控坐标精准映射与虚拟手柄浮层（含「模拟吹气」快捷键、透明度调节、震动反馈、隐藏开关）。
+  3. 接入 API 20 Game Controller Kit C API 物理手柄与自动隐藏虚拟按键逻辑。
+  4. 完成游戏内悬浮菜单、侧滑返回防误触确认与 3~5 槽位即时存档。
+- **建议原子 Commit 拆分**：`feat(input)`（触摸映射与虚拟按键）→ `feat(input)`（Game Controller Kit）→ `feat(ui)`（双屏布局与安全区）→ `feat(save)`（即时存档槽位）→ `feat(ui)`（游戏内悬浮菜单）。
+- **验收标准**：
+  - 所有 3DS 按键与下屏触控响应准确；竖屏/横屏动态旋转无画面异常拉伸或崩溃。
+  - 外接蓝牙手柄可正常映射并触发自动隐藏虚拟浮层；即时存档存取与重启恢复正常。
+
+### Phase 4：设置页、离线合规与真机全面回归
+- **推荐模型**：快跑档为主；回归若遇原生闪退/内存泄漏再切回高推理主力档。
+- **核心目标**：
+  1. 完成精简设置页（双后端切换、1x/2x 分辨率、帧率限制、音频开关、布局偏好、FPS 浮窗、存档导出）及状态持久化。
+  2. 集成首次启动离线隐私政策弹窗（`rawfile/privacy.html`）与「关于」页（Azahar `2127.1.1` / GPLv3+ 开源声明）。
+  3. 完善深浅色模式、空状态提示、错误处理提示，以及 `module.json5` 权限审计。
+- **建议原子 Commit 拆分**：`feat(ui)`（设置页与持久化）→ `feat(ui)`（隐私弹窗与关于页）→ `chore(compliance)`（权限与单机审计）→ `docs(prd)`（回归结果同步）。
+- **验收标准**：
+  - 完整通过下方「上架前断网回归清单」。
+
+---
+
+## 10. 上架前断网回归清单（AGC 单机 APP 自检）
+
+- [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json5`，确认**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 等任何联网或敏感权限。
+- [ ] **飞行模式冷启动**：清空应用数据后开启**飞行模式**启动，验证隐私弹窗正文（`rawfile/privacy.html`）完整可读、点击「退出应用」正常退出、点击「同意」正常进入主界面。
+- [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、设置重启保留及存档导出。
+- [ ] **文件与异常健壮性**：验证导入损坏文件、取消文件选择器、原 ROM 文件被移走后再点击启动等边界场景，均给出友好提示且不崩溃。
+- [ ] **合规素材核查**：确认应用内不含任何商业 ROM/BIOS/密钥及外部下载链接；「关于」页 GPLv3+ 声明与源码地址准确；商店截屏素材全部来自开源 Homebrew。
