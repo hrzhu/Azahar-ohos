@@ -12,6 +12,8 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include <hilog/log.h>
@@ -40,7 +42,7 @@
 #undef LOG_DOMAIN
 #undef LOG_TAG
 #define LOG_DOMAIN 0xD001
-#define LOG_TAG "AzaharSmoke"
+#define LOG_TAG "AzaharCore"
 
 namespace AzaharOhos {
 
@@ -50,20 +52,43 @@ const char* BackendDisplayName(GraphicsBackend backend) {
     return backend == GraphicsBackend::Vulkan ? "Vulkan" : "OpenGL ES 3.2";
 }
 
-const char* LoaderResultToMessage(Core::System::ResultStatus status) {
+LaunchErrorCode MapCoreResultToErrorCode(Core::System::ResultStatus status) {
+    switch (status) {
+    case Core::System::ResultStatus::Success:
+        return LaunchErrorCode::Success;
+    case Core::System::ResultStatus::ErrorLoader_ErrorEncrypted:
+        return LaunchErrorCode::EncryptedRom;
+    case Core::System::ResultStatus::ErrorGetLoader:
+    case Core::System::ResultStatus::ErrorLoader:
+    case Core::System::ResultStatus::ErrorLoader_ErrorInvalidFormat:
+    case Core::System::ResultStatus::ErrorSystemMode:
+        return LaunchErrorCode::CorruptedOrInvalidFormat;
+    case Core::System::ResultStatus::ErrorLoader_ErrorGbaTitle:
+    case Core::System::ResultStatus::ErrorN3DSApplication:
+        return LaunchErrorCode::UnsupportedFormat;
+    case Core::System::ResultStatus::ErrorShaderCacheCrash:
+        return LaunchErrorCode::GraphicsInitFailed;
+    default:
+        return LaunchErrorCode::InternalError;
+    }
+}
+
+const char* CoreResultToMessage(Core::System::ResultStatus status) {
     switch (status) {
     case Core::System::ResultStatus::Success:
         return "Success";
     case Core::System::ResultStatus::ErrorGetLoader:
-        return "无法识别 ROM 加载器（请确认路径存在且为有效 .3dsx / .cci 文件）";
+        return "无法识别 ROM 加载器（请确认为合法未加密 .3ds / .cci / .cxi / .3dsx 文件）";
     case Core::System::ResultStatus::ErrorLoader_ErrorEncrypted:
-        return "文件已加密（Phase 1 仅支持未加密 .3dsx / .cci 文件）";
+        return "不支持已加密的 ROM（ErrorEncrypted），请导入合法解密后的文件";
     case Core::System::ResultStatus::ErrorLoader_ErrorInvalidFormat:
-        return "无效的 ROM 格式（请使用合法未加密 .3dsx / .cci 文件）";
+        return "无效或已损坏的 ROM 格式";
+    case Core::System::ResultStatus::ErrorLoader_ErrorGbaTitle:
+        return "暂不支持 GBA Virtual Console 格式";
     case Core::System::ResultStatus::ErrorSystemFiles:
         return "缺少系统文件";
     case Core::System::ResultStatus::ErrorShaderCacheCrash:
-        return "着色器缓存加载崩溃（可尝试切换图形后端）";
+        return "着色器缓存加载异常（可尝试切换图形后端）";
     case Core::System::ResultStatus::ErrorN3DSApplication:
         return "该程序仅支持 New 3DS 模式";
     default:
@@ -95,8 +120,8 @@ void TryExtractBundledRawfile(NativeResourceManager* res_mgr, const std::string&
     std::vector<char> buffer(64 * 1024);
     long remaining = size;
     while (remaining > 0) {
-        const int chunk = static_cast<int>(
-            std::min<long>(remaining, static_cast<long>(buffer.size())));
+        const int chunk =
+            static_cast<int>(std::min<long>(remaining, static_cast<long>(buffer.size())));
         const int read_bytes = OH_ResourceManager_ReadRawFile(raw_file, buffer.data(), chunk);
         if (read_bytes <= 0) {
             break;
@@ -128,6 +153,8 @@ CoreRunner::~CoreRunner() {
 
 std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
                                               NativeResourceManager* res_mgr) {
+    std::string user_dir_local;
+    std::string roms_dir_local;
     {
         std::scoped_lock lock(state_mutex_);
         files_dir_ = files_dir;
@@ -136,6 +163,8 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
         }
         user_dir_ = files_dir_ + "/azahar/";
         roms_dir_ = files_dir_ + "/roms/";
+        user_dir_local = user_dir_;
+        roms_dir_local = roms_dir_;
 
         (void)FileUtil::CreateFullPath(user_dir_);
         (void)FileUtil::CreateFullPath(roms_dir_);
@@ -150,16 +179,38 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
             Common::Log::SetGlobalFilter(filter);
             env_initialized_ = true;
         }
+
+        // Pre-create sdmc/, nand/, sysdata/, config/, shaders/, states/ under <filesDir>/azahar/
+        // so native 3DS game saves & system archives always flush cleanly into the app sandbox.
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::NANDDir));
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SysDataDir));
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir));
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir));
+        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::StatesDir));
     }
 
-    const std::string default_test_rom = roms_dir_ + "test.3dsx";
+    const std::string default_test_rom = roms_dir_local + "test.3dsx";
     TryExtractBundledRawfile(res_mgr, "test.3dsx", default_test_rom);
 
     const std::string resolved = ResolveDefaultRomPath();
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "Environment initialized: userDir=%{public}s romsDir=%{public}s defaultRom=%{public}s",
-                 user_dir_.c_str(), roms_dir_.c_str(), resolved.c_str());
+                 "Environment ready: userDir=%{public}s sdmc=%{public}s nand=%{public}s",
+                 user_dir_local.c_str(),
+                 FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir).c_str(),
+                 FileUtil::GetUserPath(FileUtil::UserPath::NANDDir).c_str());
     return resolved;
+}
+
+SaveDirectories CoreRunner::GetSaveDirectories() const {
+    SaveDirectories dirs{};
+    {
+        std::scoped_lock lock(state_mutex_);
+        dirs.user_dir = user_dir_;
+    }
+    dirs.sdmc_dir = FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir);
+    dirs.nand_dir = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir);
+    return dirs;
 }
 
 std::vector<std::string> CoreRunner::ListRomFiles() const {
@@ -182,10 +233,8 @@ std::vector<std::string> CoreRunner::ListRomFiles() const {
         if (!entry.is_regular_file(ec)) {
             continue;
         }
-        std::string ext = entry.path().extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (ext == ".3dsx" || ext == ".cci") {
+        const std::string fname = entry.path().filename().string();
+        if (IsSupportedRomExtension(fname)) {
             roms.push_back(entry.path().string());
         }
     }
@@ -258,16 +307,23 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
     }
 
     const auto current_state = state_.load(std::memory_order_acquire);
-    if (current_state == RunnerState::Idle || current_state == RunnerState::Stopped) {
-        SetStatus(current_state,
+    if (current_state == RunnerState::Idle) {
+        LaunchErrorCode prev_code;
+        std::string prev_err;
+        {
+            std::scoped_lock slock(state_mutex_);
+            prev_code = last_error_code_;
+            prev_err = last_error_;
+        }
+        SetStatus(RunnerState::Idle,
                   std::string("就绪 (") + BackendDisplayName(GetGraphicsBackend()) +
-                      ") — XComponent Surface 已就绪");
+                      ") — Surface 已就绪",
+                  prev_code, prev_err);
     }
 
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "OnSurfaceCreated: id=%{public}s size=%{public}dx%{public}d backend=%{public}s",
-                 surface_id_str.c_str(), width, height,
-                 BackendDisplayName(GetGraphicsBackend()));
+                 surface_id_str.c_str(), width, height, BackendDisplayName(GetGraphicsBackend()));
     return true;
 }
 
@@ -296,8 +352,6 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
     {
         std::scoped_lock lock(surface_mutex_);
         if (active_surface_id_ != surface_id_str) {
-            // Stale surface destroy from a previous backend XComponent after a newer surface was
-            // already created; ignore so we don't clobber the active surface.
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                          "Ignoring stale OnSurfaceDestroyed for id=%{public}s",
                          surface_id_str.c_str());
@@ -305,7 +359,7 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
         }
     }
 
-    // Ensure emulation stops before destroying the active surface
+    // Safely stop emulation and flush saves before destroying the active OHNativeWindow
     Stop();
 
     {
@@ -323,11 +377,8 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
 }
 
 bool CoreRunner::SetGraphicsBackend(GraphicsBackend backend) {
-    const auto cur = state_.load(std::memory_order_acquire);
-    if (cur == RunnerState::Starting || cur == RunnerState::Running ||
-        cur == RunnerState::Stopping) {
-        Stop();
-    }
+    std::scoped_lock lock(control_mutex_);
+    StopLocked(true);
     selected_backend_.store(backend, std::memory_order_release);
     SetStatus(RunnerState::Idle,
               std::string("已切换渲染后端至 ") + BackendDisplayName(backend));
@@ -356,13 +407,13 @@ bool CoreRunner::IsAudioPaused() const {
     return AudioCore::OHAudioSink::IsGlobalPaused();
 }
 
-void CoreRunner::ApplyPhase1Settings(GraphicsBackend backend) {
-    // 1. Strict Phase 1 Redline: Zero JIT / FastInterp only
+void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
+    // 1. Strict Redline: Zero JIT / FastInterp only (preserves W^X memory protection)
     Settings::values.use_cpu_jit.SetValue(false);
     Settings::values.use_fastinterp.SetValue(true);
     Settings::values.use_shader_jit.SetValue(false);
 
-    // 2. Strict Phase 1 Redline: Lock CECD (and all system modules) to HLE
+    // 2. Strict Redline: Lock CECD (and all system modules) to HLE
     Settings::values.enable_required_online_lle_modules.SetValue(false);
     Settings::values.lle_applets.SetValue(false);
     Settings::values.lle_modules.clear();
@@ -418,69 +469,309 @@ void CoreRunner::ApplyPhase1Settings(GraphicsBackend backend) {
     Settings::values.render_3d.SetValue(Settings::StereoRenderOption::Off);
 }
 
+bool CoreRunner::IsPauseRequested() const noexcept {
+    return user_paused_.load(std::memory_order_acquire) ||
+           bg_paused_.load(std::memory_order_acquire);
+}
+
+void CoreRunner::ReleaseOwnedFdLocked() {
+    if (active_owned_fd_ >= 0) {
+        ::close(active_owned_fd_);
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "Closed owned ROM dup fd=%{public}d", active_owned_fd_);
+        active_owned_fd_ = -1;
+    }
+    active_rom_source_.clear();
+    active_display_name_.clear();
+}
+
 bool CoreRunner::Start(const std::string& rom_path) {
-    const auto cur = state_.load(std::memory_order_acquire);
-    if (cur == RunnerState::Starting || cur == RunnerState::Running ||
-        cur == RunnerState::Stopping) {
-        return false;
+    return StartWithPath(rom_path).ok;
+}
+
+LaunchResult CoreRunner::StartWithPath(const std::string& rom_path) {
+    std::scoped_lock lock(control_mutex_);
+    if (rom_path.empty() || !FileUtil::Exists(rom_path) || FileUtil::IsDirectory(rom_path)) {
+        const std::string msg = "未找到有效的 ROM 文件: " + rom_path;
+        SetStatus(RunnerState::Idle, "启动失败：未找到 ROM 文件", LaunchErrorCode::FileNotFound,
+                  msg);
+        return {false, LaunchErrorCode::FileNotFound, msg};
     }
 
-    if (emu_thread_.joinable()) {
-        emu_thread_.join();
+    const std::string display_name = SanitizeRomFileName(rom_path);
+    return StartInternalLocked(rom_path, display_name, -1);
+}
+
+LaunchResult CoreRunner::StartWithFd(int fd, const std::string& file_name) {
+    std::scoped_lock lock(control_mutex_);
+    if (fd < 0) {
+        const std::string msg = "传入的 ROM 文件描述符无效 (fd < 0)";
+        SetStatus(RunnerState::Idle, "启动失败：无效 fd", LaunchErrorCode::InvalidFd, msg);
+        return {false, LaunchErrorCode::InvalidFd, msg};
     }
 
-    if (rom_path.empty() || !FileUtil::Exists(rom_path)) {
-        const std::string err =
-            "未找到 .3dsx / .cci 测试文件: " + rom_path + "（请通过 hdc file send 推送至沙箱 roms 目录）";
-        SetStatus(RunnerState::Error, "启动失败：未找到 ROM 文件", err);
-        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
-        return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+        const std::string msg = "无法访问 ROM 文件描述符（可能已关闭或指向目录）";
+        SetStatus(RunnerState::Idle, "启动失败：无效 fd", LaunchErrorCode::InvalidFd, msg);
+        return {false, LaunchErrorCode::InvalidFd, msg};
     }
+    if (st.st_size <= 0) {
+        const std::string msg = "ROM 文件为空 (0 字节)";
+        SetStatus(RunnerState::Idle, "启动失败：空文件", LaunchErrorCode::CorruptedOrInvalidFormat,
+                  msg);
+        return {false, LaunchErrorCode::CorruptedOrInvalidFormat, msg};
+    }
+
+    const int owned_fd = ::dup(fd);
+    if (owned_fd < 0) {
+        const std::string msg = "复制 ROM 文件句柄 (dup) 失败";
+        SetStatus(RunnerState::Idle, "启动失败：dup(fd) 失败", LaunchErrorCode::InvalidFd, msg);
+        return {false, LaunchErrorCode::InvalidFd, msg};
+    }
+
+    const std::string safe_name = SanitizeRomFileName(file_name);
+    const std::string virtual_uri = BuildFdRomUri(owned_fd, safe_name);
+    return StartInternalLocked(virtual_uri, safe_name, owned_fd);
+}
+
+LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
+                                             const std::string& display_name, int owned_fd) {
+    // Ensure any previous session is cleanly stopped first; release old fd only if different.
+    const bool reusing_same_fd = (owned_fd >= 0 && owned_fd == active_owned_fd_);
+    StopLocked(!reusing_same_fd);
 
     {
-        std::scoped_lock lock(surface_mutex_);
+        std::scoped_lock surf_lock(surface_mutex_);
         if (!native_window_) {
+            if (owned_fd >= 0) {
+                ::close(owned_fd);
+                if (reusing_same_fd) {
+                    active_owned_fd_ = -1;
+                }
+            }
             const std::string err = "XComponent Surface 尚未就绪，请稍候重试";
-            SetStatus(RunnerState::Error, err, err);
-            return false;
+            SetStatus(RunnerState::Idle, err, LaunchErrorCode::SurfaceNotReady, err);
+            return {false, LaunchErrorCode::SurfaceNotReady, err};
         }
     }
 
-    const GraphicsBackend backend = GetGraphicsBackend();
-    AudioCore::OHAudioSink::SetGlobalPaused(false);
+    // Fast synchronous header & encryption validation (zero full-ROM copy)
+    const LaunchResult precheck = ValidateRomSource(rom_source, display_name);
+    if (!precheck.ok) {
+        if (owned_fd >= 0) {
+            ::close(owned_fd);
+            if (reusing_same_fd) {
+                active_owned_fd_ = -1;
+            }
+        }
+        SetStatus(RunnerState::Idle, "加载失败", precheck.code, precheck.message);
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "ROM precheck failed (code=%{public}d, name=%{public}s): %{public}s",
+                     static_cast<int>(precheck.code), display_name.c_str(),
+                     precheck.message.c_str());
+        return precheck;
+    }
+
+    active_rom_source_ = rom_source;
+    active_display_name_ = display_name;
+    active_owned_fd_ = owned_fd;
+
+    {
+        std::scoped_lock plock(pause_mutex_);
+        user_paused_.store(false, std::memory_order_release);
+        bg_paused_.store(false, std::memory_order_release);
+    }
     stop_requested_.store(false, std::memory_order_release);
+    AudioCore::OHAudioSink::SetGlobalPaused(false);
+
     system_fps_.store(0.0, std::memory_order_relaxed);
     game_fps_.store(0.0, std::memory_order_relaxed);
     emulation_speed_.store(0.0, std::memory_order_relaxed);
     total_frames_.store(0, std::memory_order_relaxed);
 
-    SetStatus(RunnerState::Starting,
-              std::string("正在初始化 ") + BackendDisplayName(backend) + " + FastInterp...");
+    {
+        std::scoped_lock block(boot_mutex_);
+        boot_done_ = false;
+        boot_result_ = {false, LaunchErrorCode::InternalError, "核心初始化未完成"};
+    }
 
-    emu_thread_ = std::thread(&CoreRunner::EmulationThreadMain, this, rom_path, backend);
+    const GraphicsBackend backend = GetGraphicsBackend();
+    emu_thread_ = std::thread(&CoreRunner::EmulationThreadMain, this, rom_source, display_name,
+                              backend);
+
+    LaunchResult final_boot_res{};
+    {
+        std::unique_lock<std::mutex> block(boot_mutex_);
+        boot_cv_.wait(block, [this] { return boot_done_; });
+        final_boot_res = boot_result_;
+    }
+
+    if (!final_boot_res.ok) {
+        if (emu_thread_.joinable()) {
+            emu_thread_.join();
+        }
+        ReleaseOwnedFdLocked();
+        SetStatus(RunnerState::Idle, "启动失败", final_boot_res.code, final_boot_res.message);
+        return final_boot_res;
+    }
+
+    return final_boot_res;
+}
+
+bool CoreRunner::Pause() {
+    std::scoped_lock lock(control_mutex_);
+    const auto cur = state_.load(std::memory_order_acquire);
+    if (cur != RunnerState::Running && cur != RunnerState::Paused) {
+        return false;
+    }
+
+    {
+        std::scoped_lock plock(pause_mutex_);
+        user_paused_.store(true, std::memory_order_release);
+    }
+    AudioCore::OHAudioSink::SetGlobalPaused(true);
+    system_fps_.store(0.0, std::memory_order_relaxed);
+    game_fps_.store(0.0, std::memory_order_relaxed);
+    emulation_speed_.store(0.0, std::memory_order_relaxed);
+    SetStatus(RunnerState::Paused,
+              std::string("已暂停 (") + BackendDisplayName(GetGraphicsBackend()) + ")");
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "Emulation paused by user");
     return true;
 }
 
+bool CoreRunner::Resume() {
+    std::scoped_lock lock(control_mutex_);
+    const auto cur = state_.load(std::memory_order_acquire);
+    if (cur == RunnerState::Running) {
+        return true;
+    }
+    if (cur != RunnerState::Paused) {
+        return false;
+    }
+
+    {
+        std::scoped_lock plock(pause_mutex_);
+        user_paused_.store(false, std::memory_order_release);
+        bg_paused_.store(false, std::memory_order_release);
+    }
+    AudioCore::OHAudioSink::SetGlobalPaused(false);
+    SetStatus(RunnerState::Running,
+              std::string("运行中 (") + BackendDisplayName(GetGraphicsBackend()) +
+                  " | FastInterp | CECD HLE)");
+    pause_cv_.notify_all();
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "Emulation resumed");
+    return true;
+}
+
+LaunchResult CoreRunner::Restart() {
+    std::scoped_lock lock(control_mutex_);
+    if (active_rom_source_.empty()) {
+        const std::string msg = "当前没有已加载的 ROM 会话，无法执行重启";
+        return {false, LaunchErrorCode::BusyOrInvalidState, msg};
+    }
+
+    const std::string rom_source_copy = active_rom_source_;
+    const std::string display_name_copy = active_display_name_;
+    const int preserved_fd = active_owned_fd_;
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Restarting emulation session for '%{public}s' (fd=%{public}d)",
+                 display_name_copy.c_str(), preserved_fd);
+
+    StopLocked(/*release_rom_source=*/false);
+    return StartInternalLocked(rom_source_copy, display_name_copy, preserved_fd);
+}
+
 void CoreRunner::Stop() {
+    std::scoped_lock lock(control_mutex_);
+    StopLocked(/*release_rom_source=*/true);
+}
+
+void CoreRunner::StopLocked(bool release_rom_source) {
     const auto cur = state_.load(std::memory_order_acquire);
     const bool active =
-        (cur == RunnerState::Starting || cur == RunnerState::Running ||
-         cur == RunnerState::Stopping);
-    if (!active && !emu_thread_.joinable()) {
-        return;
+        (cur == RunnerState::Running || cur == RunnerState::Paused || cur == RunnerState::Stopping);
+
+    if (active || emu_thread_.joinable()) {
+        if (cur == RunnerState::Running || cur == RunnerState::Paused) {
+            SetStatus(RunnerState::Stopping, "正在安全停止模拟线程并保存数据...");
+        }
+        AudioCore::OHAudioSink::SetGlobalPaused(true);
+
+        {
+            std::scoped_lock plock(pause_mutex_);
+            stop_requested_.store(true, std::memory_order_release);
+            user_paused_.store(false, std::memory_order_release);
+            bg_paused_.store(false, std::memory_order_release);
+        }
+        pause_cv_.notify_all();
+
+        auto& system = Core::System::GetInstance();
+        if (active || system.IsPoweredOn()) {
+            system.SendSignal(Core::System::Signal::Shutdown);
+            system.NotifyPendingWork();
+        }
+
+        if (emu_thread_.joinable() && emu_thread_.get_id() != std::this_thread::get_id()) {
+            emu_thread_.join();
+        }
+
+        system_fps_.store(0.0, std::memory_order_relaxed);
+        game_fps_.store(0.0, std::memory_order_relaxed);
+        emulation_speed_.store(0.0, std::memory_order_relaxed);
+
+        // Retain any runtime error recorded by EmulationThreadMain when transitioning back to Idle
+        LaunchErrorCode prev_code;
+        std::string prev_err;
+        {
+            std::scoped_lock slock(state_mutex_);
+            prev_code = last_error_code_;
+            prev_err = last_error_;
+        }
+        SetStatus(RunnerState::Idle,
+                  std::string("空闲 (") + BackendDisplayName(GetGraphicsBackend()) + ")",
+                  prev_code, prev_err);
     }
 
-    stop_requested_.store(true, std::memory_order_release);
-    if (active) {
-        Core::System::GetInstance().SendSignal(Core::System::Signal::Shutdown);
+    if (release_rom_source) {
+        ReleaseOwnedFdLocked();
     }
+}
 
-    if (cur == RunnerState::Starting || cur == RunnerState::Running) {
-        SetStatus(RunnerState::Stopping, "正在安全停止模拟线程...");
+void CoreRunner::OnAppBackground() {
+    std::scoped_lock lock(control_mutex_);
+    AudioCore::OHAudioSink::SetGlobalPaused(true);
+    const auto cur = state_.load(std::memory_order_acquire);
+    if (cur == RunnerState::Running) {
+        {
+            std::scoped_lock plock(pause_mutex_);
+            bg_paused_.store(true, std::memory_order_release);
+        }
+        system_fps_.store(0.0, std::memory_order_relaxed);
+        game_fps_.store(0.0, std::memory_order_relaxed);
+        emulation_speed_.store(0.0, std::memory_order_relaxed);
+        SetStatus(RunnerState::Paused, "已暂停（应用切至后台）");
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "App entered background: paused emulation & OHAudio");
     }
+    // Flush any pending stdio file streams (saves/logs/config) on background transition
+    (void)std::fflush(nullptr);
+}
 
-    if (emu_thread_.joinable() && emu_thread_.get_id() != std::this_thread::get_id()) {
-        emu_thread_.join();
+void CoreRunner::OnAppForeground() {
+    std::scoped_lock lock(control_mutex_);
+    const bool was_bg_paused = bg_paused_.exchange(false, std::memory_order_acq_rel);
+    const auto cur = state_.load(std::memory_order_acquire);
+    if (cur == RunnerState::Paused && was_bg_paused &&
+        !user_paused_.load(std::memory_order_acquire)) {
+        AudioCore::OHAudioSink::SetGlobalPaused(false);
+        SetStatus(RunnerState::Running,
+                  std::string("运行中 (") + BackendDisplayName(GetGraphicsBackend()) +
+                      " | FastInterp | CECD HLE)");
+        pause_cv_.notify_all();
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "App returned to foreground: resumed emulation & OHAudio");
     }
 }
 
@@ -490,9 +781,12 @@ void CoreRunner::PresentThreadMain() {
         if (!window_ || !window_->WaitForFrame(std::chrono::milliseconds(50))) {
             continue;
         }
+        if (IsPauseRequested()) {
+            continue;
+        }
         std::scoped_lock lock(surface_mutex_);
         if (present_stop_.load(std::memory_order_acquire) ||
-            stop_requested_.load(std::memory_order_acquire) || !window_) {
+            stop_requested_.load(std::memory_order_acquire) || !window_ || !native_window_) {
             break;
         }
         window_->TryPresenting();
@@ -502,18 +796,35 @@ void CoreRunner::PresentThreadMain() {
     }
 }
 
-void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backend) {
+void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display_name,
+                                     GraphicsBackend backend) {
     Common::SetCurrentThreadName("AzaharEmuThread");
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "EmulationThread starting: backend=%{public}s cpu=FastInterp(no-JIT) cecd=HLE rom=%{public}s",
-                 BackendDisplayName(backend), rom_path.c_str());
+                 "EmulationThread starting: backend=%{public}s cpu=FastInterp(no-JIT) cecd=HLE "
+                 "audio=OHAudio rom=%{public}s",
+                 BackendDisplayName(backend), display_name.c_str());
 
     auto& system = Core::System::GetInstance();
-    ApplyPhase1Settings(backend);
+    ApplyCoreSettings(backend);
     InputCommon::Init();
 
     bool system_loaded = false;
+    bool boot_signaled = false;
+    auto signal_boot = [&](bool ok, LaunchErrorCode code, const std::string& msg) {
+        if (boot_signaled) {
+            return;
+        }
+        {
+            std::scoped_lock block(boot_mutex_);
+            boot_result_ = {ok, code, msg};
+            boot_done_ = true;
+        }
+        boot_signaled = true;
+        boot_cv_.notify_all();
+    };
+
     auto cleanup = [&]() {
+        AudioCore::OHAudioSink::SetGlobalPaused(true);
         present_stop_.store(true, std::memory_order_release);
         if (window_) {
             window_->StopPresenting();
@@ -522,23 +833,31 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
             present_thread_.join();
         }
 
-        std::scoped_lock lock(surface_mutex_);
-        if (window_) {
-            window_->DoneCurrent();
+        {
+            std::scoped_lock lock(surface_mutex_);
+            if (window_) {
+                window_->DoneCurrent();
+            }
+            if (system_loaded || system.IsPoweredOn()) {
+                system.Shutdown();
+            }
+            window_.reset();
         }
-        if (system_loaded || system.IsPoweredOn()) {
-            system.Shutdown();
-        }
-        window_.reset();
         InputCommon::Shutdown();
+        // Guarantee all C stdio buffers (sdmc/ & nand/ saves, config, logs) are flushed to sandbox
+        (void)std::fflush(nullptr);
     };
-    SCOPE_EXIT({ cleanup(); });
+    SCOPE_EXIT({
+        signal_boot(false, LaunchErrorCode::InternalError, "模拟线程意外提前退出");
+        cleanup();
+    });
 
+    u64 program_id = 0;
     {
         std::unique_lock<std::recursive_mutex> surf_lock(surface_mutex_);
         if (!native_window_) {
-            SetStatus(RunnerState::Error, "Surface 已销毁，终止启动",
-                      "OHNativeWindow became null before system.Load");
+            signal_boot(false, LaunchErrorCode::SurfaceNotReady,
+                        "Surface 已销毁，终止启动");
             return;
         }
 
@@ -551,9 +870,8 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
         });
 
         try {
-            u64 program_id = 0;
-            FileUtil::SetCurrentRomPath(rom_path);
-            auto early_loader = Loader::GetLoader(rom_path);
+            FileUtil::SetCurrentRomPath(rom_source);
+            auto early_loader = Loader::GetLoader(rom_source);
             if (early_loader) {
                 early_loader->ReadProgramId(program_id);
                 system.RegisterAppLoaderEarly(early_loader);
@@ -573,8 +891,8 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
             if (!window_ || !window_->IsValid()) {
                 const std::string err = std::string(BackendDisplayName(backend)) +
                                         " 窗口/上下文创建失败（可切换另一图形后端重试）";
-                SetStatus(RunnerState::Error, err, err);
                 OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
+                signal_boot(false, LaunchErrorCode::GraphicsInitFailed, err);
                 return;
             }
 
@@ -583,15 +901,15 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
 
             window_->MakeCurrent();
 
-            const auto load_res = system.Load(*window_, rom_path, nullptr);
+            const auto load_res = system.Load(*window_, rom_source, nullptr);
             if (load_res != Core::System::ResultStatus::Success) {
                 const std::string details = system.GetStatusDetails();
-                const std::string err = std::string(LoaderResultToMessage(load_res)) +
+                const std::string err = std::string(CoreResultToMessage(load_res)) +
                                         (details.empty() ? "" : (" [" + details + "]"));
-                SetStatus(RunnerState::Error, "加载失败", err);
                 OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                              "system.Load failed (code=%{public}u): %{public}s",
                              static_cast<unsigned>(load_res), err.c_str());
+                signal_boot(false, MapCoreResultToErrorCode(load_res), err);
                 return;
             }
             system_loaded = true;
@@ -601,12 +919,23 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
                 backend == GraphicsBackend::Vulkan ? "（建议切换至 OpenGL ES 3.2 重试）" : "";
             const std::string err =
                 std::string(BackendDisplayName(backend)) + " 初始化异常: " + ex.what() + hint;
-            SetStatus(RunnerState::Error, "图形后端初始化失败", err);
             OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                          "Exception during core/renderer init: %{public}s", err.c_str());
+            signal_boot(false, LaunchErrorCode::GraphicsInitFailed, err);
             return;
         }
     }
+
+    // Transition into Running (or Paused if backgrounded during boot) and unblock Start*()
+    if (IsPauseRequested()) {
+        SetStatus(RunnerState::Paused,
+                  std::string("已暂停 (") + BackendDisplayName(backend) + ")");
+    } else {
+        SetStatus(RunnerState::Running,
+                  std::string("运行中 (") + BackendDisplayName(backend) +
+                      " | FastInterp | CECD HLE)");
+    }
+    signal_boot(true, LaunchErrorCode::Success, "OK");
 
     try {
         system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(
@@ -623,24 +952,39 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
     }
 
     system.RegisterCoreLoopThreadId();
-    SetStatus(RunnerState::Running,
-              std::string("运行中 (") + BackendDisplayName(backend) + " | FastInterp | CECD HLE)");
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "Emulation loop running (%{public}s)", BackendDisplayName(backend));
+                 "Emulation loop running (%{public}s, rom=%{public}s)",
+                 BackendDisplayName(backend), display_name.c_str());
 
     auto last_stat_time = std::chrono::steady_clock::now();
     uint64_t loop_slices = 0;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
+        if (IsPauseRequested()) {
+            std::unique_lock<std::mutex> plock(pause_mutex_);
+            pause_cv_.wait(plock, [this] {
+                return !IsPauseRequested() || stop_requested_.load(std::memory_order_acquire);
+            });
+            if (stop_requested_.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (window_) {
+                window_->PollEvents();
+            }
+            (void)system.GetAndResetPerfStats();
+            last_stat_time = std::chrono::steady_clock::now();
+            continue;
+        }
+
         const auto run_res = system.RunLoop();
         if (run_res == Core::System::ResultStatus::ShutdownRequested) {
             break;
         }
         if (run_res != Core::System::ResultStatus::Success) {
             const std::string err =
-                std::string("运行中断: ") + LoaderResultToMessage(run_res) +
+                std::string("运行中断: ") + CoreResultToMessage(run_res) +
                 (system.GetStatusDetails().empty() ? "" : (" " + system.GetStatusDetails()));
-            SetStatus(RunnerState::Error, "运行出错", err);
+            SetStatus(RunnerState::Idle, "运行出错", MapCoreResultToErrorCode(run_res), err);
             OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
             return;
         }
@@ -659,10 +1003,10 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
             system_fps_.store(sys_fps, std::memory_order_relaxed);
             game_fps_.store(g_fps, std::memory_order_relaxed);
             emulation_speed_.store(speed, std::memory_order_relaxed);
-            const uint64_t approx_frames =
-                total_frames_.fetch_add(static_cast<uint64_t>(std::llround(sys_fps * elapsed_ms / 1000.0)),
-                                        std::memory_order_relaxed) +
+            const uint64_t delta_frames =
                 static_cast<uint64_t>(std::llround(sys_fps * elapsed_ms / 1000.0));
+            const uint64_t approx_frames =
+                total_frames_.fetch_add(delta_frames, std::memory_order_relaxed) + delta_frames;
 
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                          "[FPS] backend=%{public}s sys_fps=%{public}.1f game_fps=%{public}.1f "
@@ -677,17 +1021,18 @@ void CoreRunner::EmulationThreadMain(std::string rom_path, GraphicsBackend backe
     system_fps_.store(0.0, std::memory_order_relaxed);
     game_fps_.store(0.0, std::memory_order_relaxed);
     emulation_speed_.store(0.0, std::memory_order_relaxed);
-    if (state_.load(std::memory_order_acquire) != RunnerState::Error) {
-        SetStatus(RunnerState::Stopped,
-                  std::string("已停止 (") + BackendDisplayName(backend) + ")");
-    }
-    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "EmulationThread exited cleanly");
+    SetStatus(RunnerState::Idle,
+              std::string("空闲 (") + BackendDisplayName(backend) + ")");
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "EmulationThread exited cleanly (saves synced)");
 }
 
-void CoreRunner::SetStatus(RunnerState state, const std::string& text, const std::string& error) {
+void CoreRunner::SetStatus(RunnerState state, const std::string& text, LaunchErrorCode err_code,
+                           const std::string& error) {
     std::scoped_lock lock(state_mutex_);
     state_.store(state, std::memory_order_release);
     status_text_ = text;
+    last_error_code_ = err_code;
     last_error_ = error;
 }
 
@@ -695,6 +1040,7 @@ RuntimeStats CoreRunner::GetRuntimeStats() const {
     RuntimeStats out{};
     out.state = static_cast<int32_t>(state_.load(std::memory_order_acquire));
     out.backend = static_cast<int32_t>(selected_backend_.load(std::memory_order_acquire));
+    out.audio_muted = AudioCore::OHAudioSink::IsGlobalMuted();
     out.system_fps = system_fps_.load(std::memory_order_relaxed);
     out.game_fps = game_fps_.load(std::memory_order_relaxed);
     out.emulation_speed = emulation_speed_.load(std::memory_order_relaxed);
@@ -709,6 +1055,7 @@ RuntimeStats CoreRunner::GetRuntimeStats() const {
     {
         std::scoped_lock state_lock(state_mutex_);
         out.status_text = status_text_;
+        out.last_error_code = static_cast<int32_t>(last_error_code_);
         out.last_error = last_error_;
     }
     return out;

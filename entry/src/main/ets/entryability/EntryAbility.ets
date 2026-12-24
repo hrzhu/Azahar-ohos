@@ -53,9 +53,19 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onForeground');
+    try {
+      azaharNapi.onAppForeground();
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Error resuming emulation on foreground: %{public}s', JSON.stringify(err));
+    }
   }
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
+    try {
+      azaharNapi.onAppBackground();
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Error pausing emulation on background: %{public}s', JSON.stringify(err));
+    }
   }
 }

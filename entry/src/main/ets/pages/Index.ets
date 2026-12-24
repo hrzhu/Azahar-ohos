@@ -8,8 +8,8 @@ const BACKEND_GLES: number = 1;
 const BACKEND_VULKAN: number = 2;
 
 const STATE_IDLE: number = 0;
-const STATE_STARTING: number = 1;
-const STATE_RUNNING: number = 2;
+const STATE_RUNNING: number = 1;
+const STATE_PAUSED: number = 2;
 const STATE_STOPPING: number = 3;
 
 class AzaharSurfaceController extends XComponentController {
@@ -106,11 +106,11 @@ struct Index {
   }
 
   private isBusyTransition(): boolean {
-    return this.runnerState === STATE_STARTING || this.runnerState === STATE_STOPPING;
+    return this.runnerState === STATE_STOPPING;
   }
 
   private isRunning(): boolean {
-    return this.runnerState === STATE_RUNNING || this.runnerState === STATE_STARTING;
+    return this.runnerState === STATE_RUNNING || this.runnerState === STATE_PAUSED;
   }
 
   private switchBackend(targetBackend: number): void {

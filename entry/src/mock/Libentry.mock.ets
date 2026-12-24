@@ -1,4 +1,4 @@
-import { RuntimeStats } from 'libentry.so';
+import { LaunchResult, RomMetadata, RuntimeStats, SaveDirectories } from 'libentry.so';
 
 const NativeMock: Record<string, Object> = {
   'add': (a: number, b: number): number => {
@@ -6,6 +6,14 @@ const NativeMock: Record<string, Object> = {
   },
   'initEnv': (filesDir: string): string => {
     return `${filesDir}/roms/test.3dsx`;
+  },
+  'getSaveDirectories': (): SaveDirectories => {
+    const dirs: SaveDirectories = {
+      userDir: '/data/storage/el2/base/haps/entry/files/azahar/',
+      sdmcDir: '/data/storage/el2/base/haps/entry/files/azahar/sdmc/',
+      nandDir: '/data/storage/el2/base/haps/entry/files/azahar/nand/'
+    };
+    return dirs;
   },
   'resolveTestRomPath': (): string => {
     return '/data/storage/el2/base/haps/entry/files/roms/test.3dsx';
@@ -26,12 +34,63 @@ const NativeMock: Record<string, Object> = {
   'startEmulation': (): boolean => {
     return true;
   },
+  'startEmulationPath': (): LaunchResult => {
+    const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
+    return res;
+  },
+  'startEmulationFd': (): LaunchResult => {
+    const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
+    return res;
+  },
+  'pauseEmulation': (): boolean => {
+    return true;
+  },
+  'resumeEmulation': (): boolean => {
+    return true;
+  },
+  'restartEmulation': (): LaunchResult => {
+    const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
+    return res;
+  },
   'stopEmulation': (): void => {
+  },
+  'onAppBackground': (): void => {
+  },
+  'onAppForeground': (): void => {
+  },
+  'setAudioMuted': (): void => {
+  },
+  'isAudioMuted': (): boolean => {
+    return false;
+  },
+  'setAudioPaused': (): void => {
+  },
+  'isAudioPaused': (): boolean => {
+    return false;
+  },
+  'parseRomMetadata': (): RomMetadata => {
+    const meta: RomMetadata = {
+      ok: true,
+      errorCode: 0,
+      errorMessage: '',
+      title: 'Mock Homebrew',
+      publisher: 'Azahar',
+      productCode: '',
+      programId: '0000000000000000',
+      format: '3DSX',
+      regions: 'Region Free',
+      fileSize: 1024,
+      iconWidth: 0,
+      iconHeight: 0,
+      iconRgba: null
+    };
+    return meta;
   },
   'getRuntimeStats': (): RuntimeStats => {
     const stats: RuntimeStats = {
       state: 0,
       backend: 2,
+      audioMuted: false,
       surfaceReady: true,
       surfaceWidth: 1080,
       surfaceHeight: 1920,
@@ -40,6 +99,7 @@ const NativeMock: Record<string, Object> = {
       emulationSpeed: 0,
       totalFrames: 0,
       statusText: 'Mock Ready',
+      lastErrorCode: 0,
       lastError: ''
     };
     return stats;

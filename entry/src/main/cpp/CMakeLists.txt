@@ -116,6 +116,7 @@ add_library(entry SHARED
     napi_init.cpp
     audio/ohaudio_sink.cpp
     core_host/ohos_window.cpp
+    core_host/rom_loader_info.cpp
     core_host/core_runner.cpp
 )
 

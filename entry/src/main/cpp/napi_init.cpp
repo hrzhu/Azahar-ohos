@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include <rawfile/raw_file_manager.h>
 
 #include "core_host/core_runner.h"
+#include "core_host/rom_loader_info.h"
 
 namespace {
 
@@ -59,6 +61,23 @@ napi_value MakeUndefined(napi_env env) {
     return result;
 }
 
+napi_value MakeNull(napi_env env) {
+    napi_value result = nullptr;
+    napi_get_null(env, &result);
+    return result;
+}
+
+napi_value MakeLaunchResult(napi_env env, const AzaharOhos::LaunchResult& res) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, res.ok));
+    napi_set_named_property(env, obj, "code", MakeInt32(env, static_cast<int32_t>(res.code)));
+    napi_set_named_property(env, obj, "message", MakeString(env, res.message));
+    return obj;
+}
+
 // Legacy template smoke helper kept for backward compatibility with default unit tests
 napi_value Add(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -107,6 +126,19 @@ napi_value InitEnv(napi_env env, napi_callback_info info) {
         OH_ResourceManager_ReleaseNativeResourceManager(native_res_mgr);
     }
     return MakeString(env, default_rom);
+}
+
+// getSaveDirectories(): SaveDirectories
+napi_value GetSaveDirectories(napi_env env, napi_callback_info /*info*/) {
+    const auto dirs = AzaharOhos::CoreRunner::GetInstance().GetSaveDirectories();
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "userDir", MakeString(env, dirs.user_dir));
+    napi_set_named_property(env, obj, "sdmcDir", MakeString(env, dirs.sdmc_dir));
+    napi_set_named_property(env, obj, "nandDir", MakeString(env, dirs.nand_dir));
+    return obj;
 }
 
 // resolveTestRomPath(): string
@@ -205,7 +237,7 @@ napi_value SetGraphicsBackend(napi_env env, napi_callback_info info) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().SetGraphicsBackend(backend));
 }
 
-// startEmulation(romPath: string): boolean
+// startEmulation(romPath: string): boolean  (sandbox path compatibility entry)
 napi_value StartEmulation(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -221,9 +253,71 @@ napi_value StartEmulation(napi_env env, napi_callback_info info) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().Start(rom_path));
 }
 
+// startEmulationPath(romPath: string): LaunchResult
+napi_value StartEmulationPath(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "startEmulationPath requires romPath");
+        return nullptr;
+    }
+    std::string rom_path;
+    if (!GetStdStringArg(env, argv[0], rom_path)) {
+        napi_throw_type_error(env, nullptr, "romPath must be a string");
+        return nullptr;
+    }
+    return MakeLaunchResult(env, AzaharOhos::CoreRunner::GetInstance().StartWithPath(rom_path));
+}
+
+// startEmulationFd(fd: number, fileName: string): LaunchResult
+napi_value StartEmulationFd(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "startEmulationFd requires (fd, fileName)");
+        return nullptr;
+    }
+    int32_t fd = -1;
+    std::string file_name;
+    if (napi_get_value_int32(env, argv[0], &fd) != napi_ok ||
+        !GetStdStringArg(env, argv[1], file_name)) {
+        napi_throw_type_error(env, nullptr, "startEmulationFd expects (number, string)");
+        return nullptr;
+    }
+    return MakeLaunchResult(env,
+                            AzaharOhos::CoreRunner::GetInstance().StartWithFd(fd, file_name));
+}
+
+// pauseEmulation(): boolean
+napi_value PauseEmulation(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().Pause());
+}
+
+// resumeEmulation(): boolean
+napi_value ResumeEmulation(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().Resume());
+}
+
+// restartEmulation(): LaunchResult
+napi_value RestartEmulation(napi_env env, napi_callback_info /*info*/) {
+    return MakeLaunchResult(env, AzaharOhos::CoreRunner::GetInstance().Restart());
+}
+
 // stopEmulation(): void
 napi_value StopEmulation(napi_env env, napi_callback_info /*info*/) {
     AzaharOhos::CoreRunner::GetInstance().Stop();
+    return MakeUndefined(env);
+}
+
+// onAppBackground(): void
+napi_value OnAppBackground(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().OnAppBackground();
+    return MakeUndefined(env);
+}
+
+// onAppForeground(): void
+napi_value OnAppForeground(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().OnAppForeground();
     return MakeUndefined(env);
 }
 
@@ -271,6 +365,61 @@ napi_value IsAudioPaused(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsAudioPaused());
 }
 
+// parseRomMetadata(fd: number, fileName: string): RomMetadata
+napi_value ParseRomMetadata(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "parseRomMetadata requires (fd, fileName)");
+        return nullptr;
+    }
+    int32_t fd = -1;
+    std::string file_name;
+    if (napi_get_value_int32(env, argv[0], &fd) != napi_ok ||
+        !GetStdStringArg(env, argv[1], file_name)) {
+        napi_throw_type_error(env, nullptr, "parseRomMetadata expects (number, string)");
+        return nullptr;
+    }
+
+    const AzaharOhos::RomMetadata meta = AzaharOhos::ParseRomMetadataFromFd(fd, file_name);
+
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+
+    napi_set_named_property(env, obj, "ok", MakeBool(env, meta.ok));
+    napi_set_named_property(env, obj, "errorCode",
+                            MakeInt32(env, static_cast<int32_t>(meta.error_code)));
+    napi_set_named_property(env, obj, "errorMessage", MakeString(env, meta.error_message));
+    napi_set_named_property(env, obj, "title", MakeString(env, meta.title));
+    napi_set_named_property(env, obj, "publisher", MakeString(env, meta.publisher));
+    napi_set_named_property(env, obj, "productCode", MakeString(env, meta.product_code));
+    napi_set_named_property(env, obj, "programId", MakeString(env, meta.program_id));
+    napi_set_named_property(env, obj, "format", MakeString(env, meta.format));
+    napi_set_named_property(env, obj, "regions", MakeString(env, meta.regions));
+    napi_set_named_property(env, obj, "fileSize",
+                            MakeDouble(env, static_cast<double>(meta.file_size)));
+    napi_set_named_property(env, obj, "iconWidth", MakeInt32(env, meta.icon_width));
+    napi_set_named_property(env, obj, "iconHeight", MakeInt32(env, meta.icon_height));
+
+    if (!meta.icon_rgba.empty()) {
+        void* raw_buf = nullptr;
+        napi_value array_buf = nullptr;
+        if (napi_create_arraybuffer(env, meta.icon_rgba.size(), &raw_buf, &array_buf) == napi_ok &&
+            raw_buf != nullptr) {
+            std::memcpy(raw_buf, meta.icon_rgba.data(), meta.icon_rgba.size());
+            napi_set_named_property(env, obj, "iconRgba", array_buf);
+        } else {
+            napi_set_named_property(env, obj, "iconRgba", MakeNull(env));
+        }
+    } else {
+        napi_set_named_property(env, obj, "iconRgba", MakeNull(env));
+    }
+
+    return obj;
+}
+
 // getRuntimeStats(): RuntimeStats
 napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     const auto stats = AzaharOhos::CoreRunner::GetInstance().GetRuntimeStats();
@@ -282,6 +431,7 @@ napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
 
     napi_set_named_property(env, obj, "state", MakeInt32(env, stats.state));
     napi_set_named_property(env, obj, "backend", MakeInt32(env, stats.backend));
+    napi_set_named_property(env, obj, "audioMuted", MakeBool(env, stats.audio_muted));
     napi_set_named_property(env, obj, "surfaceReady", MakeBool(env, stats.surface_ready));
     napi_set_named_property(env, obj, "surfaceWidth", MakeInt32(env, stats.surface_width));
     napi_set_named_property(env, obj, "surfaceHeight", MakeInt32(env, stats.surface_height));
@@ -291,6 +441,7 @@ napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     napi_set_named_property(env, obj, "totalFrames",
                             MakeDouble(env, static_cast<double>(stats.total_frames)));
     napi_set_named_property(env, obj, "statusText", MakeString(env, stats.status_text));
+    napi_set_named_property(env, obj, "lastErrorCode", MakeInt32(env, stats.last_error_code));
     napi_set_named_property(env, obj, "lastError", MakeString(env, stats.last_error));
     return obj;
 }
@@ -302,6 +453,8 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initEnv", nullptr, InitEnv, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getSaveDirectories", nullptr, GetSaveDirectories, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
         {"resolveTestRomPath", nullptr, ResolveTestRomPath, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"listTestRoms", nullptr, ListTestRoms, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -315,12 +468,28 @@ static napi_value Init(napi_env env, napi_value exports) {
          nullptr},
         {"startEmulation", nullptr, StartEmulation, nullptr, nullptr, nullptr, napi_default,
          nullptr},
+        {"startEmulationPath", nullptr, StartEmulationPath, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"startEmulationFd", nullptr, StartEmulationFd, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"pauseEmulation", nullptr, PauseEmulation, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"resumeEmulation", nullptr, ResumeEmulation, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"restartEmulation", nullptr, RestartEmulation, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
         {"stopEmulation", nullptr, StopEmulation, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"onAppBackground", nullptr, OnAppBackground, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"onAppForeground", nullptr, OnAppForeground, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
         {"setAudioMuted", nullptr, SetAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isAudioMuted", nullptr, IsAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"isAudioPaused", nullptr, IsAudioPaused, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"parseRomMetadata", nullptr, ParseRomMetadata, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
         {"getRuntimeStats", nullptr, GetRuntimeStats, nullptr, nullptr, nullptr, napi_default,
          nullptr},
     };

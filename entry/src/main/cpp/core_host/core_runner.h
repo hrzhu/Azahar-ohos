@@ -4,24 +4,27 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <native_window/external_window.h>
 #include <rawfile/raw_file_manager.h>
 
+#include "core_host/rom_loader_info.h"
+
 namespace AzaharOhos {
 
+/// Clean 4-state emulation thread state machine
 enum class RunnerState : int32_t {
     Idle = 0,
-    Starting = 1,
-    Running = 2,
+    Running = 1,
+    Paused = 2,
     Stopping = 3,
-    Stopped = 4,
-    Error = 5,
 };
 
 enum class GraphicsBackend : int32_t {
@@ -29,9 +32,16 @@ enum class GraphicsBackend : int32_t {
     Vulkan = 2,
 };
 
+struct SaveDirectories {
+    std::string user_dir;
+    std::string sdmc_dir;
+    std::string nand_dir;
+};
+
 struct RuntimeStats {
     int32_t state{static_cast<int32_t>(RunnerState::Idle)};
     int32_t backend{static_cast<int32_t>(GraphicsBackend::Vulkan)};
+    bool audio_muted{false};
     bool surface_ready{false};
     int32_t surface_width{0};
     int32_t surface_height{0};
@@ -40,6 +50,7 @@ struct RuntimeStats {
     double emulation_speed{0.0};
     uint64_t total_frames{0};
     std::string status_text;
+    int32_t last_error_code{static_cast<int32_t>(LaunchErrorCode::Success)};
     std::string last_error;
 };
 
@@ -49,15 +60,19 @@ class CoreRunner {
 public:
     static CoreRunner& GetInstance();
 
-    /// Initializes sandbox directories (<filesDir>/azahar and <filesDir>/roms), starts Common::Log,
-    /// extracts rawfile/test.3dsx if bundled, and returns a default .3dsx smoke path.
+    /// Initializes sandbox directories (<filesDir>/azahar/{sdmc,nand,sysdata,config,shaders,states}
+    /// and <filesDir>/roms), starts Common::Log, extracts rawfile/test.3dsx if bundled, and returns
+    /// a default test ROM path.
     std::string InitializeEnvironment(const std::string& files_dir,
                                       NativeResourceManager* res_mgr = nullptr);
 
-    /// Scans <filesDir>/roms for any .3dsx/.cci file or falls back to <filesDir>/roms/test.3dsx.
+    /// Returns resolved paths for userDir (<filesDir>/azahar/), sdmcDir, and nandDir.
+    SaveDirectories GetSaveDirectories() const;
+
+    /// Scans <filesDir>/roms for any .3ds/.cci/.cxi/.3dsx file or falls back to test.3dsx.
     std::string ResolveDefaultRomPath() const;
 
-    /// Lists all .3dsx and .cci files (case-insensitive) under <filesDir>/roms sorted by filename.
+    /// Lists all .3ds/.cci/.cxi/.3dsx files (case-insensitive) under <filesDir>/roms.
     std::vector<std::string> ListRomFiles() const;
 
     /// XComponent surface lifecycle hooks (from XComponentController)
@@ -65,7 +80,7 @@ public:
     void OnSurfaceChanged(const std::string& surface_id_str, int32_t width, int32_t height);
     void OnSurfaceDestroyed(const std::string& surface_id_str);
 
-    /// Selects Vulkan (2, default) or OpenGL ES 3.2 (1). Must be stopped before switching.
+    /// Selects Vulkan (2, default) or OpenGL ES 3.2 (1). Stops active session cleanly if running.
     bool SetGraphicsBackend(GraphicsBackend backend);
     GraphicsBackend GetGraphicsBackend() const;
 
@@ -75,9 +90,18 @@ public:
     void SetAudioPaused(bool paused);
     bool IsAudioPaused() const;
 
-    /// Starts or stops the dedicated emulation thread for a single .3dsx file.
+    /// Emulation lifecycle controls (thread-safe)
     bool Start(const std::string& rom_path);
+    LaunchResult StartWithPath(const std::string& rom_path);
+    LaunchResult StartWithFd(int fd, const std::string& file_name);
+    bool Pause();
+    bool Resume();
+    LaunchResult Restart();
     void Stop();
+
+    /// Stage UIAbility foreground/background hooks
+    void OnAppBackground();
+    void OnAppForeground();
 
     RuntimeStats GetRuntimeStats() const;
 
@@ -87,11 +111,39 @@ private:
     CoreRunner(const CoreRunner&) = delete;
     CoreRunner& operator=(const CoreRunner&) = delete;
 
-    void ApplyPhase1Settings(GraphicsBackend backend);
-    void EmulationThreadMain(std::string rom_path, GraphicsBackend backend);
-    void PresentThreadMain();
-    void SetStatus(RunnerState state, const std::string& text, const std::string& error = "");
+    LaunchResult StartInternalLocked(const std::string& rom_source,
+                                     const std::string& display_name, int owned_fd);
+    void StopLocked(bool release_rom_source);
+    void ReleaseOwnedFdLocked();
+    bool IsPauseRequested() const noexcept;
 
+    void ApplyCoreSettings(GraphicsBackend backend);
+    void EmulationThreadMain(std::string rom_source, std::string display_name,
+                             GraphicsBackend backend);
+    void PresentThreadMain();
+    void SetStatus(RunnerState state, const std::string& text,
+                   LaunchErrorCode err_code = LaunchErrorCode::Success,
+                   const std::string& error = "");
+
+    // Top-level lifecycle serialization lock (never acquired by EmulationThreadMain/PresentThread)
+    std::mutex control_mutex_;
+    std::string active_rom_source_;
+    std::string active_display_name_;
+    int active_owned_fd_{-1};
+
+    // Boot synchronization latch between StartInternalLocked and EmulationThreadMain
+    std::mutex boot_mutex_;
+    std::condition_variable boot_cv_;
+    bool boot_done_{false};
+    LaunchResult boot_result_{};
+
+    // Pause / Resume synchronization
+    mutable std::mutex pause_mutex_;
+    std::condition_variable pause_cv_;
+    std::atomic<bool> user_paused_{false};
+    std::atomic<bool> bg_paused_{false};
+
+    // Leaf lock guarding paths and human-readable status/error strings
     mutable std::mutex state_mutex_;
     std::string files_dir_;
     std::string roms_dir_;
@@ -114,7 +166,8 @@ private:
     std::atomic<double> emulation_speed_{0.0};
     std::atomic<uint64_t> total_frames_{0};
 
-    std::string status_text_{"未启动（等待 Surface 与 .3dsx）"};
+    std::string status_text_{"空闲（等待 Surface 与 ROM）"};
+    LaunchErrorCode last_error_code_{LaunchErrorCode::Success};
     std::string last_error_;
 
     std::unique_ptr<EmuWindow_OHOS> window_;
