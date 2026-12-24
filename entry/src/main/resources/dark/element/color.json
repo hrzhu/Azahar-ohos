@@ -5,36 +5,92 @@
       "value": "#000000"
     },
     {
-      "name": "smoke_page_bg",
+      "name": "azahar_page_bg",
       "value": "#000000"
     },
     {
-      "name": "smoke_card_bg",
+      "name": "azahar_card_bg",
       "value": "#1C1D1F"
     },
     {
-      "name": "smoke_input_bg",
-      "value": "#2A2C2F"
+      "name": "azahar_card_pressed",
+      "value": "#2A2C30"
     },
     {
-      "name": "smoke_text_primary",
+      "name": "azahar_input_bg",
+      "value": "#25272B"
+    },
+    {
+      "name": "azahar_text_primary",
       "value": "#E5FFFFFF"
     },
     {
-      "name": "smoke_text_secondary",
+      "name": "azahar_text_secondary",
       "value": "#99FFFFFF"
     },
     {
-      "name": "smoke_accent",
+      "name": "azahar_text_tertiary",
+      "value": "#66FFFFFF"
+    },
+    {
+      "name": "azahar_accent",
       "value": "#317AF7"
     },
     {
-      "name": "smoke_danger",
-      "value": "#D94838"
+      "name": "azahar_accent_soft",
+      "value": "#2B317AF7"
     },
     {
-      "name": "smoke_error_bg",
-      "value": "#33D94838"
+      "name": "azahar_danger",
+      "value": "#E85D4A"
+    },
+    {
+      "name": "azahar_danger_soft",
+      "value": "#33E85D4A"
+    },
+    {
+      "name": "azahar_warning",
+      "value": "#F59E0B"
+    },
+    {
+      "name": "azahar_warning_soft",
+      "value": "#2EF59E0B"
+    },
+    {
+      "name": "azahar_divider",
+      "value": "#1AFFFFFF"
+    },
+    {
+      "name": "azahar_badge_3ds",
+      "value": "#2B317AF7"
+    },
+    {
+      "name": "azahar_badge_3ds_text",
+      "value": "#60A5FA"
+    },
+    {
+      "name": "azahar_badge_cci",
+      "value": "#2B14B8A6"
+    },
+    {
+      "name": "azahar_badge_cci_text",
+      "value": "#2DD4BF"
+    },
+    {
+      "name": "azahar_badge_cxi",
+      "value": "#2B8B5CF6"
+    },
+    {
+      "name": "azahar_badge_cxi_text",
+      "value": "#A78BFA"
+    },
+    {
+      "name": "azahar_badge_3dsx",
+      "value": "#2BF59E0B"
+    },
+    {
+      "name": "azahar_badge_3dsx_text",
+      "value": "#FBBF24"
     }
   ]
 }

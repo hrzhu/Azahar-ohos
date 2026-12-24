@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "module description"
+      "value": "Azahar for HarmonyOS NEXT"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "description"
+      "value": "离线本地 3DS 游戏库与模拟运行"
     },
     {
       "name": "EntryAbility_label",
-      "value": "label"
+      "value": "Azahar"
     }
   ]
 }

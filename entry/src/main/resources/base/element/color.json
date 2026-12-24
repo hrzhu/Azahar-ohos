@@ -5,36 +5,92 @@
       "value": "#FFFFFF"
     },
     {
-      "name": "smoke_page_bg",
+      "name": "azahar_page_bg",
       "value": "#F1F3F5"
     },
     {
-      "name": "smoke_card_bg",
+      "name": "azahar_card_bg",
       "value": "#FFFFFF"
     },
     {
-      "name": "smoke_input_bg",
-      "value": "#F1F3F5"
+      "name": "azahar_card_pressed",
+      "value": "#E9ECEF"
     },
     {
-      "name": "smoke_text_primary",
+      "name": "azahar_input_bg",
+      "value": "#E6E8EB"
+    },
+    {
+      "name": "azahar_text_primary",
       "value": "#182431"
     },
     {
-      "name": "smoke_text_secondary",
+      "name": "azahar_text_secondary",
       "value": "#66182431"
     },
     {
-      "name": "smoke_accent",
+      "name": "azahar_text_tertiary",
+      "value": "#40182431"
+    },
+    {
+      "name": "azahar_accent",
       "value": "#0A59F7"
     },
     {
-      "name": "smoke_danger",
+      "name": "azahar_accent_soft",
+      "value": "#1A0A59F7"
+    },
+    {
+      "name": "azahar_danger",
       "value": "#E84026"
     },
     {
-      "name": "smoke_error_bg",
+      "name": "azahar_danger_soft",
       "value": "#1AE84026"
+    },
+    {
+      "name": "azahar_warning",
+      "value": "#D97706"
+    },
+    {
+      "name": "azahar_warning_soft",
+      "value": "#1FD97706"
+    },
+    {
+      "name": "azahar_divider",
+      "value": "#14182431"
+    },
+    {
+      "name": "azahar_badge_3ds",
+      "value": "#1A0A59F7"
+    },
+    {
+      "name": "azahar_badge_3ds_text",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "azahar_badge_cci",
+      "value": "#1A0D9488"
+    },
+    {
+      "name": "azahar_badge_cci_text",
+      "value": "#0F766E"
+    },
+    {
+      "name": "azahar_badge_cxi",
+      "value": "#1A7C3AED"
+    },
+    {
+      "name": "azahar_badge_cxi_text",
+      "value": "#6D28D9"
+    },
+    {
+      "name": "azahar_badge_3dsx",
+      "value": "#1AD97706"
+    },
+    {
+      "name": "azahar_badge_3dsx_text",
+      "value": "#B45309"
     }
   ]
 }
