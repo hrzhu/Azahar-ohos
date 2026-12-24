@@ -1,0 +1,35 @@
+# DevEco Studio & Hvigor build/cache
+/node_modules
+**/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+**/.cxx
+/.preview
+**/.test
+/.appanalyzer
+
+# C++ IDE & local agent skills
+/.clangd
+/.clang-format
+/.clang-tidy
+/.agents
+
+# HarmonyOS signing keys & certificates (never commit)
+*.p12
+*.jks
+*.keystore
+*.cer
+*.csr
+*.p7b
+/signing/
+
+# Test ROMs, homebrew & save dumps (never commit)
+*.3ds
+*.cci
+*.cxi
+*.cia
+*.3dsx
+*.sav
+/roms/
