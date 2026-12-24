@@ -27,6 +27,7 @@
 | 2026-12-24 | v1.0.3 | 实查 Azahar `2127.1.1` CMake 与鸿蒙 NDK 头文件：校准实际裁剪开关名（`ENABLE_ROOM`/`ENABLE_GENERIC` 等）、平台宏（`VK_USE_PLATFORM_OHOS`/`OHOS_PLATFORM`）并锁定沿用 `libentry.so` | `docs(prd): 校准 Azahar 2127.1.1 实际 CMake 裁剪开关与鸿蒙 NDK 平台宏` |
 | 2026-12-25 | v1.0.4 | 统一全篇共享库命名为 `libentry.so`（含 `types/libentry/`）；回填 Phase 1 真机双后端与 ThinLTO 实测结论；补充 `ENABLE_FFMPEG=OFF` 风险排查备忘；确认保留 `.3ds`/`.cci`/`.cxi`/`.3dsx` 四格式支持 | `docs(prd): 同步 Phase 1 实测结果、libentry 命名与 FFmpeg 风险备忘` |
 | 2026-12-25 | v1.0.5 | 实查 API 20/26 SDK 确认 `fileShare.persistPermission`/`activatePermission` 依赖受限 ACL 权限 `ohos.permission.FILE_ACCESS_PERSIST`，补充零权限单机应用下的 URI 临时授权与降级恢复策略 | `docs(prd): 补充 API 20 URI 权限持久化实测与降级策略` |
+| 2026-12-25 | v1.0.6 | 真机实测验证 `ohos.permission.FILE_ACCESS_PERSIST` 为静默普通权限且杀进程冷启动可直接免重定位启动外置 ROM；将权限基线更新为仅声明 `FILE_ACCESS_PERSIST`，保留 `canIUse` 能力检测与重新定位降级分支 | `docs(prd): 更新权限基线为仅声明静默 FILE_ACCESS_PERSIST 并记录真机持久化结论` |
 
 ---
 
@@ -126,7 +127,7 @@
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
 | **存档能力** | 游戏内原生存档（`sdmc`/`nand`）+ 3~5 个快捷即时存档槽位 + 存档目录查看/导出 | 云同步、自动定时快照 |
-| **权限策略** | 零敏感权限（无网络、无相机、无麦克风、无定位、无广泛存储权限） | 任何需弹窗向用户申请的运行时危险权限 |
+| **权限策略** | **仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`**（专用于持久化用户通过 `DocumentViewPicker` 主动选择的 ROM URI，无运行时权限弹窗，不赋予任意目录读写权）；严禁声明网络/相机/麦克风/定位/危险存储权限 | 任何需弹窗向用户申请的运行时危险权限及 `INTERNET` 等联网权限 |
 
 ---
 
@@ -153,7 +154,7 @@ azahar-ohos/
 └── entry/
     ├── build-profile.json5           # DevEco Studio 26.0.1 / arm64-v8a / Release -O3 / c++_shared / ThinLTO
     └── src/main/
-        ├── module.json5              # deviceTypes: ["phone"]，零敏感权限声明
+        ├── module.json5              # deviceTypes: ["phone"]，仅声明静默权限 FILE_ACCESS_PERSIST
         ├── resources/rawfile/
         │   └── privacy.html          # 本地离线隐私政策静态页
         ├── cpp/
@@ -183,9 +184,9 @@ azahar-ohos/
 
 ### FR-01 游戏库与本地文件管理
 1. **ROM 导入**：通过系统 `DocumentViewPicker` 选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件；启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
-   - **API 20 URI 权限持久化策略（零权限红线适配）**：经核查本地 API 20~26 SDK 声明（`@ohos.fileshare.d.ts`），`fileShare.persistPermission`、`activatePermission`、`revokePermission`、`deactivatePermission` 均强制要求受限 ACL 权限 `ohos.permission.FILE_ACCESS_PERSIST`；而在零 `requestPermissions` 单机合规前提下，仅 `fileShare.checkPersistentPermission` 无需该权限。因此采用**优雅降级策略**：
-     - 导入时先调用 `checkPersistentPermission` 检查，若未持久化则尝试调用 `persistPermission` 并捕获受限错误（如 `201` / `13900001` / `801`），降级记录为临时授权状态（不弹窗申请任何权限、不向 `module.json5` 添加 `requestPermissions`）。
-     - 启动前若该条目曾成功持久化，先尝试 `activatePermission`；若冷启动后临时授权失效导致 `openSync` 失败，将列表项标记为「原文件授权已失效」，引导用户一键点击「重新定位」拉起 `DocumentViewPicker` 恢复授权并更新条目 URI。
+   - **API 20 URI 权限持久化策略（静默权限 + 能力检测降级）**：经真机实测（HarmonyOS 7.0.0 / API 26，兼容 API 20 基线），在 `module.json5` 中仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（`system_grant`，无运行时弹窗，不赋予任意目录读写权）后，`canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 返回 `true`，杀进程冷启动后 `fileShare.activatePermission` 返回 `code=0`，可直接免重定位打开外置 ROM（如 `ALBW.3ds`）。
+     - 代码中必须对所有 `fileShare.checkPersistentPermission` / `persistPermission` / `activatePermission` / `revokePermission` / `deactivatePermission` 调用加 `canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 系统能力保护。
+     - 若个别 API 20 机型不支持该能力（返回 `false` 或抛 `801`）、或原文件被移动/删除/权限被回收导致 `fs.openSync` 失败，仍保留完整优雅降级逻辑：标记 `uriInvalid = true` 并引导用户一键「重新定位」或「移除记录」。
 2. **元数据解析与展示**：从 ROM 头部提取应用图标（如有）与游戏名称，展示名称、格式标签、文件大小与上次游玩时间；若用户原文件被移动/删除或授权失效，列表项给予友好状态提示并支持重新定位或移除记录。
 3. **列表管理**：支持按最近游玩/名称排序、搜索过滤、长按或菜单移除记录（**仅删除列表引用，不删除用户磁盘原文件**）。
 4. **存档管理**：支持查看与通过系统选择器导出应用沙箱内的游戏存档目录（`sdmc/`、`nand/`）。
@@ -245,7 +246,7 @@ azahar-ohos/
 | **稳定性与内存** | 模拟核心运行于独立线程，UI 保持响应；连续运行、横竖屏旋转、切前后台、重复进出游戏 10 次以上无内存泄漏式闪退或句柄泄漏。 |
 | **热管理与功耗** | FastInterp 较 JIT CPU 负载更高，默认采用 `1x` 分辨率并开启帧率限制，减少无意义的空转耗电与过热降频。 |
 | **视觉与交互体验** | 完整适配浅色/深色模式、字体缩放安全布局与安全区避让；页面层级与间距符合 HarmonyOS-Design。 |
-| **权限与安全** | `module.json5` 严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 等非必要或敏感权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
+| **权限与安全** | `module.json5` **有且仅声明** API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（无运行时弹窗，仅用于持久化用户主动选取的 ROM URI）；严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 或任何存储/媒体危险权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
 | **开源与商店合规** | 严格遵循 GPLv3+ 义务（公开发布包时同步提供对应衍生源码获取方式）；应用内零商业 ROM/BIOS/密钥；上架截图与演示素材仅使用开源自制程序（Homebrew）。 |
 
 ---
@@ -319,7 +320,7 @@ azahar-ohos/
 
 ## 10. 上架前断网回归清单（AGC 单机 APP 自检）
 
-- [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json5`，确认**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 等任何联网或敏感权限。
+- [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `requestPermissions` **有且仅有 1 项** `ohos.permission.FILE_ACCESS_PERSIST`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 或任何存储/媒体危险权限。
 - [ ] **飞行模式冷启动**：清空应用数据后开启**飞行模式**启动，验证隐私弹窗正文（`rawfile/privacy.html`）完整可读、点击「退出应用」正常退出、点击「同意」正常进入主界面。
 - [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、设置重启保留及存档导出。
 - [ ] **文件与异常健壮性**：验证导入损坏文件、取消文件选择器、原 ROM 文件被移走后再点击启动等边界场景，均给出友好提示且不崩溃。
