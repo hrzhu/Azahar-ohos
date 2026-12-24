@@ -170,7 +170,7 @@ struct Index {
         this.selectedRomIndex = defaultIdx >= 0 ? defaultIdx : 0;
         this.romPath = scanned[this.selectedRomIndex];
       }
-      hilog.info(DOMAIN, TAG, 'Scanned %{public}d .3dsx files, selected=%{public}s',
+      hilog.info(DOMAIN, TAG, 'Scanned %{public}d ROM files (.3dsx/.cci), selected=%{public}s',
         scanned.length, this.romPath);
     } else {
       this.selectedRomIndex = 0;
@@ -180,7 +180,7 @@ struct Index {
           ? storedPath
           : azaharNapi.resolveTestRomPath();
       }
-      hilog.info(DOMAIN, TAG, 'No .3dsx files found in sandbox roms dir, fallback=%{public}s',
+      hilog.info(DOMAIN, TAG, 'No .3dsx/.cci files found in sandbox roms dir, fallback=%{public}s',
         this.romPath);
     }
   }
@@ -255,7 +255,7 @@ struct Index {
           .width('100%')
         } else {
           Row({ space: 8 }) {
-            TextInput({ text: this.romPath, placeholder: '输入沙箱 .3dsx 路径' })
+            TextInput({ text: this.romPath, placeholder: '输入沙箱 .3dsx / .cci 路径' })
               .fontSize(12)
               .fontColor($r('app.color.smoke_text_primary'))
               .backgroundColor($r('app.color.smoke_input_bg'))

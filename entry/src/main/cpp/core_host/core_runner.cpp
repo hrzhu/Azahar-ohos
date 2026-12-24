@@ -54,11 +54,11 @@ const char* LoaderResultToMessage(Core::System::ResultStatus status) {
     case Core::System::ResultStatus::Success:
         return "Success";
     case Core::System::ResultStatus::ErrorGetLoader:
-        return "无法识别 ROM 加载器（请确认路径存在且为有效 .3dsx 文件）";
+        return "无法识别 ROM 加载器（请确认路径存在且为有效 .3dsx / .cci 文件）";
     case Core::System::ResultStatus::ErrorLoader_ErrorEncrypted:
-        return "文件已加密（Phase 1 仅支持开源未加密 .3dsx Homebrew）";
+        return "文件已加密（Phase 1 仅支持未加密 .3dsx / .cci 文件）";
     case Core::System::ResultStatus::ErrorLoader_ErrorInvalidFormat:
-        return "无效的 ROM 格式（请使用合法开源 .3dsx 程序）";
+        return "无效的 ROM 格式（请使用合法未加密 .3dsx / .cci 文件）";
     case Core::System::ResultStatus::ErrorSystemFiles:
         return "缺少系统文件";
     case Core::System::ResultStatus::ErrorShaderCacheCrash:
@@ -184,7 +184,7 @@ std::vector<std::string> CoreRunner::ListRomFiles() const {
         std::string ext = entry.path().extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (ext == ".3dsx") {
+        if (ext == ".3dsx" || ext == ".cci") {
             roms.push_back(entry.path().string());
         }
     }
@@ -414,8 +414,8 @@ bool CoreRunner::Start(const std::string& rom_path) {
 
     if (rom_path.empty() || !FileUtil::Exists(rom_path)) {
         const std::string err =
-            "未找到 .3dsx 测试文件: " + rom_path + "（请通过 hdc file send 推送至沙箱 roms 目录）";
-        SetStatus(RunnerState::Error, "启动失败：未找到 .3dsx 文件", err);
+            "未找到 .3dsx / .cci 测试文件: " + rom_path + "（请通过 hdc file send 推送至沙箱 roms 目录）";
+        SetStatus(RunnerState::Error, "启动失败：未找到 ROM 文件", err);
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
         return false;
     }

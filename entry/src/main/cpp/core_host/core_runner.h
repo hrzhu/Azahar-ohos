@@ -54,10 +54,10 @@ public:
     std::string InitializeEnvironment(const std::string& files_dir,
                                       NativeResourceManager* res_mgr = nullptr);
 
-    /// Scans <filesDir>/roms for any .3dsx file or falls back to <filesDir>/roms/test.3dsx.
+    /// Scans <filesDir>/roms for any .3dsx/.cci file or falls back to <filesDir>/roms/test.3dsx.
     std::string ResolveDefaultRomPath() const;
 
-    /// Lists all .3dsx/.3DSX files under <filesDir>/roms sorted by filename.
+    /// Lists all .3dsx and .cci files (case-insensitive) under <filesDir>/roms sorted by filename.
     std::vector<std::string> ListRomFiles() const;
 
     /// XComponent surface lifecycle hooks (from XComponentController)
