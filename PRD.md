@@ -24,6 +24,7 @@
 | 2026-12-24 | v1.0.0 | 初始化 PRD：锁定 Azahar `2127.1.1`、API 20、FastInterp 无 JIT、纯离线单机、双 Skill 约束与 Git 提交规范 | `docs(prd): 初始化 Azahar 鸿蒙版 v1.0 PRD` |
 | 2026-12-24 | v1.0.1 | 明确写入 **DevEco Studio `26.0.1`** 开发环境约束，并补充手动 `Native C++` 工程基线（`entry` 模块） | `docs(prd): 明确 DevEco Studio 26.0.1 开发环境与工程基线` |
 | 2026-12-24 | v1.0.2 | 确认向导 C++ 标准选 `Toolchain Default`（由 CMake 统一强制 `C++20`）；锁定纯 Gemini 分档模型策略并更新 Commit 示例 | `docs(prd): 锁定 Toolchain Default 基线与纯 Gemini 模型分工策略` |
+| 2026-12-24 | v1.0.3 | 实查 Azahar `2127.1.1` CMake 与鸿蒙 NDK 头文件：校准实际裁剪开关名（`ENABLE_ROOM`/`ENABLE_GENERIC` 等）、平台宏（`VK_USE_PLATFORM_OHOS`/`OHOS_PLATFORM`）并锁定沿用 `libentry.so` | `docs(prd): 校准 Azahar 2127.1.1 实际 CMake 裁剪开关与鸿蒙 NDK 平台宏` |
 
 ---
 
@@ -169,10 +170,10 @@ azahar-ohos/
 ```
 
 ### 5.3 CMake 裁剪与编译基线
-- **语言标准与 ABI**：在顶层 `CMakeLists.txt` 显式锁定 `C++20`（`set(CMAKE_CXX_STANDARD 20)`、`set(CMAKE_CXX_STANDARD_REQUIRED ON)`）与 `arm64-v8a`，匹配 DevEco Studio `26.0.1`（`Toolchain Default`）生成的 `entry/build-profile.json5` 结构。
-- **必须关闭**：`ENABLE_QT`、`ENABLE_SDL2`、`ENABLE_SDL2_FRONTEND`、`ENABLE_TESTS`、`ENABLE_WEB_SERVICE`、`ENABLE_DEDICATED_ROOM`、`ENABLE_DISCORD_RPC`、`ENABLE_CUBEB`、`ENABLE_OPENAL`、`ENABLE_LIBUSB`、Dynarmic / JIT 相关开关（具体开关名以 `2127.1.1` 根目录 `CMakeLists.txt` 实查为准）。
-- **必须开启**：FastInterp 软件解释器、`ENABLE_VULKAN`、`ENABLE_OPENGL`、`ENABLE_GLES`、内置第三方库（`USE_SYSTEM_LIBS=OFF`，防误引宿主机库）。
-- **musl 与性能优化**：全局定义 `__OHOS__` 与 `VK_USE_PLATFORM_OHOS_KHR`；Release 模式开启 `-O3 -DNDEBUG`，并针对解释器核心尝试启用 `-flto=thin`（如触发链接器兼容性问题需记录实测结论并先更新 PRD）。
+- **语言标准、ABI 与共享库名**：在顶层 `CMakeLists.txt` 显式锁定 `C++20`（`set(CMAKE_CXX_STANDARD 20)`、`set(CMAKE_CXX_STANDARD_REQUIRED ON)`），`entry/build-profile.json5` 仅保留 `arm64-v8a`（`cppFlags` 保持空字符串，不注入冲突的 `-std=`）；原生共享库统一沿用 DevEco Studio `26.0.1` 模板生成的 `libentry.so`。
+- **必须关闭（经 `2127.1.1` 实查校准）**：`ENABLE_QT`、`ENABLE_QT_TRANSLATION`、`ENABLE_QT_UPDATE_CHECKER`、`ENABLE_SDL2`、`ENABLE_TESTS`、`ENABLE_WEB_SERVICE`、`ENABLE_ROOM`、`ENABLE_ROOM_STANDALONE`、`ENABLE_DISCORD_RPC`、`ENABLE_CUBEB`、`ENABLE_OPENAL`、`ENABLE_LIBUSB`、`ENABLE_SCRIPTING`、`ENABLE_SCRIPTING_SYNC`、`ENABLE_FREECAM`、`ENABLE_GDBSTUB`、`ENABLE_FFMPEG`、`ENABLE_SOFTWARE_RENDERER`、`ENABLE_LIBRETRO`、`ENABLE_MICROPROFILE`、`CITRA_WARNINGS_AS_ERRORS`。
+- **零 JIT / FastInterp 与必须开启项**：开启 `ENABLE_GENERIC=ON`（从 CMake 构建图彻底剔除 `dynarmic`、`oaknut` 与 `xbyak` JIT 编译，同时 Clang 非 MSVC 自动启用 `HAVE_FASTINTERP` 软件解释器，ARM64 NEON 仍基于 `__aarch64__` 生效）、`ENABLE_VULKAN=ON`、`ENABLE_OPENGL=ON`（Azahar `2127.1.1` 无独立 `ENABLE_GLES` 开关，由 `ENABLE_OPENGL` 统一编译并在运行时通过 `Settings::values.use_gles = true` 启用 OpenGL ES 3.2）、`USE_SYSTEM_LIBS=OFF`。
+- **musl 与性能优化**：全局定义 `__OHOS__`、`OHOS_PLATFORM`（供 `<EGL/eglplatform.h>` 识别 `OHNativeWindow*`）与 `VK_USE_PLATFORM_OHOS`（鸿蒙 NDK `<vulkan/vulkan.h>` 实际平台宏名，兼定义 `VK_USE_PLATFORM_OHOS_KHR` 保持兼容）；Release 模式开启 `-O3 -DNDEBUG`，并针对解释器核心尝试启用 `-flto=thin`（如触发链接器兼容性问题需记录实测结论并先更新 PRD）。
 
 ---
 
