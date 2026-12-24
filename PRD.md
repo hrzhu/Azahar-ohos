@@ -25,6 +25,7 @@
 | 2026-12-24 | v1.0.1 | 明确写入 **DevEco Studio `26.0.1`** 开发环境约束，并补充手动 `Native C++` 工程基线（`entry` 模块） | `docs(prd): 明确 DevEco Studio 26.0.1 开发环境与工程基线` |
 | 2026-12-24 | v1.0.2 | 确认向导 C++ 标准选 `Toolchain Default`（由 CMake 统一强制 `C++20`）；锁定纯 Gemini 分档模型策略并更新 Commit 示例 | `docs(prd): 锁定 Toolchain Default 基线与纯 Gemini 模型分工策略` |
 | 2026-12-24 | v1.0.3 | 实查 Azahar `2127.1.1` CMake 与鸿蒙 NDK 头文件：校准实际裁剪开关名（`ENABLE_ROOM`/`ENABLE_GENERIC` 等）、平台宏（`VK_USE_PLATFORM_OHOS`/`OHOS_PLATFORM`）并锁定沿用 `libentry.so` | `docs(prd): 校准 Azahar 2127.1.1 实际 CMake 裁剪开关与鸿蒙 NDK 平台宏` |
+| 2026-12-25 | v1.0.4 | 统一全篇共享库命名为 `libentry.so`（含 `types/libentry/`）；回填 Phase 1 真机双后端与 ThinLTO 实测结论；补充 `ENABLE_FFMPEG=OFF` 风险排查备忘；确认保留 `.3ds`/`.cci`/`.cxi`/`.3dsx` 四格式支持 | `docs(prd): 同步 Phase 1 实测结果、libentry 命名与 FFmpeg 风险备忘` |
 
 ---
 
@@ -62,7 +63,7 @@
 2. **基于现有手动工程增量开发**：
    - 工程由开发者在 DevEco Studio `26.0.1` 中通过 **`Native C++`** 模板手动创建：`bundleName` 为 `com.hachi.azahar_ohos`，`moduleName` 为 `entry`，Compatible SDK 为 `6.0.0（API 20）`，设备类型仅 `Phone`，C++ 标准在向导中选择 **`Toolchain Default`**（因向导未提供 `C++20` 选项）。
    - Phase 1 须核查 `entry/build-profile.json5` 的 `cppFlags` 不含冲突的旧 `-std=` 参数，并在顶层 `CMakeLists.txt` 中统一强制开启 `C++20`（`set(CMAKE_CXX_STANDARD 20)`）。
-   - **禁止推倒重建或覆盖 IDE 生成的基础工程脚手架**，必须在现有模板上做增量修改；默认模板生成的共享库名（`libentry.so`）如在 Phase 1 重构为 `libazahar_ohos.so`，必须同步更新 `CMakeLists.txt`、`oh-package.json5`、`index.d.ts` 与全部 ArkTS 引用。
+   - **禁止推倒重建或覆盖 IDE 生成的基础工程脚手架**，必须在现有模板上做增量修改；原生共享库统一沿用默认模板生成的 `libentry.so`（对应 `CMakeLists.txt`、`entry/oh-package.json5`、`entry/src/main/cpp/types/libentry/Index.d.ts` 与全部 ArkTS 引用）。
 3. **双版本边界意识**：
    - 虽然开发 IDE 与真机为 `26.0.1` / HarmonyOS 7.0.0（API 26），但最低兼容版本锁定为 **API 20（`6.0.0`）**。接入任何系统 API 或 NDK C API 时必须核查 `@since 20` 标记，避免误用高于 API 20 且未做版本判定的接口。
 
@@ -119,7 +120,7 @@
 | **设备形态** | 手机（竖屏 + 横屏，含挖孔屏/安全区适配） | 平板、折叠屏展开态专属布局、PC/2in1、手表 |
 | **CPU 核心** | Azahar `2127.1.1` + **FastInterp**（无 JIT） | Dynarmic JIT、`ALLOW_WRITABLE_CODE_MEMORY` ACL |
 | **网络能力** | **纯离线单机**，零网络权限、零账号体系 | 联机大厅、局域网/在线房间、自动更新、遥测、Discord RPC、云存档 |
-| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` | 内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
+| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx`（Azahar `2127.1.1` 上游已原生恢复 `.3ds` 识别） | 内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
 | **图形渲染** | Vulkan（默认）与 OpenGL ES 3.2 双后端切换、1x / 2x 内部分辨率 | 自定义后处理着色器包管理、高倍率超分（3x+ 暂不作为宣传保证项）、纹理包替换 |
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
@@ -132,7 +133,7 @@
 
 ### 5.1 分层架构
 - **ArkTS / ArkUI 层（Stage 模型）**：负责应用生命周期、游戏库展示与管理、`DocumentViewPicker` 授权与 URI 持久化、模拟页面 `XComponent` 容器、虚拟手柄浮层、游戏内悬浮菜单、设置页与离线隐私政策弹窗。
-- **N-API 胶水层（`libazahar_ohos.so` 或沿用 `libentry.so`）**：作为 ArkTS 与 C++ 核心之间的唯一通信边界，暴露精简、类型安全的异步/同步控制接口（加载 ROM `fd`、启停/暂停/重置模拟线程、存取即时存档、输入事件注入、图形后端/分辨率/布局配置、FPS 采样回调）。
+- **N-API 胶水层（`libentry.so`）**：作为 ArkTS 与 C++ 核心之间的唯一通信边界，暴露精简、类型安全的异步/同步控制接口（加载 ROM `fd`、启停/暂停/重置模拟线程、存取即时存档、输入事件注入、图形后端/分辨率/布局配置、FPS 采样回调）。
 - **C++ 核心层（`third_party/azahar` Submodule）**：锁定 `2127.1.1`，通过 CMake 覆写关闭桌面前端（Qt/SDL2）、测试、联网（Web Service/Dedicated Room/Discord RPC）、第三方音频（Cubeb/OpenAL/libusb）和 Dynarmic JIT；在独立的模拟工作线程运行主循环，与 UI 主线程严格解耦。
 - **鸿蒙原生平台适配模块**：
   - `ohos_window`：封装 `OHNativeWindow*`，实现 `Frontend::EmuWindow` 接口，对接 `VK_OHOS_surface`（Vulkan）和 EGL（GLES 3.2）。
@@ -160,7 +161,7 @@ azahar-ohos/
         │   ├── core_host/            # 模拟线程调度、OHNativeWindow/EmuWindow 适配
         │   ├── audio/                # OHAudio Sink 实现
         │   ├── input/                # 虚拟输入、触摸映射与 Game Controller Kit 适配
-        │   └── types/libazahar_ohos/ # index.d.ts 类型声明（若沿用 libentry.so 则保留对应目录名）
+        │   └── types/libentry/       # Index.d.ts 类型声明（绑定 libentry.so）
         └── ets/
             ├── entryability/         # 沙箱目录初始化、横竖屏与沉浸式控制
             ├── pages/                # Index（游戏库）、EmulationPage、SettingsPage、AboutPage
@@ -173,7 +174,7 @@ azahar-ohos/
 - **语言标准、ABI 与共享库名**：在顶层 `CMakeLists.txt` 显式锁定 `C++20`（`set(CMAKE_CXX_STANDARD 20)`、`set(CMAKE_CXX_STANDARD_REQUIRED ON)`），`entry/build-profile.json5` 仅保留 `arm64-v8a`（`cppFlags` 保持空字符串，不注入冲突的 `-std=`）；原生共享库统一沿用 DevEco Studio `26.0.1` 模板生成的 `libentry.so`。
 - **必须关闭（经 `2127.1.1` 实查校准）**：`ENABLE_QT`、`ENABLE_QT_TRANSLATION`、`ENABLE_QT_UPDATE_CHECKER`、`ENABLE_SDL2`、`ENABLE_TESTS`、`ENABLE_WEB_SERVICE`、`ENABLE_ROOM`、`ENABLE_ROOM_STANDALONE`、`ENABLE_DISCORD_RPC`、`ENABLE_CUBEB`、`ENABLE_OPENAL`、`ENABLE_LIBUSB`、`ENABLE_SCRIPTING`、`ENABLE_SCRIPTING_SYNC`、`ENABLE_FREECAM`、`ENABLE_GDBSTUB`、`ENABLE_FFMPEG`、`ENABLE_SOFTWARE_RENDERER`、`ENABLE_LIBRETRO`、`ENABLE_MICROPROFILE`、`CITRA_WARNINGS_AS_ERRORS`。
 - **零 JIT / FastInterp 与必须开启项**：开启 `ENABLE_GENERIC=ON`（从 CMake 构建图彻底剔除 `dynarmic`、`oaknut` 与 `xbyak` JIT 编译，同时 Clang 非 MSVC 自动启用 `HAVE_FASTINTERP` 软件解释器，ARM64 NEON 仍基于 `__aarch64__` 生效）、`ENABLE_VULKAN=ON`、`ENABLE_OPENGL=ON`（Azahar `2127.1.1` 无独立 `ENABLE_GLES` 开关，由 `ENABLE_OPENGL` 统一编译并在运行时通过 `Settings::values.use_gles = true` 启用 OpenGL ES 3.2）、`USE_SYSTEM_LIBS=OFF`。
-- **musl 与性能优化**：全局定义 `__OHOS__`、`OHOS_PLATFORM`（供 `<EGL/eglplatform.h>` 识别 `OHNativeWindow*`）与 `VK_USE_PLATFORM_OHOS`（鸿蒙 NDK `<vulkan/vulkan.h>` 实际平台宏名，兼定义 `VK_USE_PLATFORM_OHOS_KHR` 保持兼容）；Release 模式开启 `-O3 -DNDEBUG`，并针对解释器核心尝试启用 `-flto=thin`（如触发链接器兼容性问题需记录实测结论并先更新 PRD）。
+- **musl 与性能优化**：全局定义 `__OHOS__`、`OHOS_PLATFORM`（供 `<EGL/eglplatform.h>` 识别 `OHNativeWindow*`）与 `VK_USE_PLATFORM_OHOS`（鸿蒙 NDK `<vulkan/vulkan.h>` 实际平台宏名，兼定义 `VK_USE_PLATFORM_OHOS_KHR` 保持兼容）；Release 模式开启 `-O3 -DNDEBUG`，并针对解释器核心启用 `-flto=thin`（Phase 1 已在 BiSheng Clang 15.0.4 + `ld.lld` 下实测通过）。
 
 ---
 
@@ -236,7 +237,7 @@ azahar-ohos/
 
 | 类别 | 要求说明 |
 | :--- | :--- |
-| **性能基线** | 开启 `-O3` + ThinLTO（如兼容）；多数轻量及中等负载 3DS 游戏/Homebrew 在 API 20~26 主流麒麟真机 `1x` 分辨率下有望获得相对流畅的可玩体验，避免因解释器循环未优化造成明显掉帧。 |
+| **性能基线** | 开启 `-O3` + ThinLTO（已在 BiSheng Clang 15.0.4 + `ld.lld` 实测通过）；多数轻量及中等负载 3DS 游戏/Homebrew 在 API 20~26 主流麒麟真机 `1x` 分辨率下有望获得相对流畅的可玩体验，避免因解释器循环未优化造成明显掉帧。 |
 | **稳定性与内存** | 模拟核心运行于独立线程，UI 保持响应；连续运行、横竖屏旋转、切前后台、重复进出游戏 10 次以上无内存泄漏式闪退或句柄泄漏。 |
 | **热管理与功耗** | FastInterp 较 JIT CPU 负载更高，默认采用 `1x` 分辨率并开启帧率限制，减少无意义的空转耗电与过热降频。 |
 | **视觉与交互体验** | 完整适配浅色/深色模式、字体缩放安全布局与安全区避让；页面层级与间距符合 HarmonyOS-Design。 |
@@ -249,8 +250,9 @@ azahar-ohos/
 
 | 风险项 | 风险等级 | 影响 | 规避与降级预案 |
 | :--- | :---: | :--- | :--- |
-| **麒麟 Maleoon GPU 驱动兼容问题** | 高 | Vulkan 渲染花屏、闪退或着色器编译失败 | Phase 1 真机优先实测 Vulkan 与 GLES 3.2 双后端；保留一键切换开关及初始化失败自动回退提示。 |
-| **FastInterp 在重负载 3D 游戏下帧率不足/发热** | 中高 | 部分大型游戏掉帧或降频 | 默认锁定 `1x` 分辨率、CECD HLE、开启 `-O3` 与 ThinLTO；如某版本 NDK 下 ThinLTO 异常，先验证普通 `-O3` 稳定基线并记录对比数据。 |
+| **麒麟 Maleoon GPU 驱动兼容问题** | 高 | Vulkan 渲染花屏、闪退或着色器编译失败 | Phase 1 真机实测 Vulkan 与 OpenGL ES 3.2 均已跑通商业游戏片头且无明显驱动异常，维持默认 Vulkan；保留一键切换开关及初始化失败自动回退提示。 |
+| **FastInterp 在重负载 3D 游戏下帧率不足/发热** | 中高 | 部分大型游戏掉帧或降频 | 默认锁定 `1x` 分辨率、CECD HLE、开启 `-O3` 与 `-flto=thin`（已在 BiSheng Clang 15.0.4 + `ld.lld` 实测通过）。 |
+| **`ENABLE_FFMPEG=OFF` 过场视频解码缺失** | 低~中 | 个别依赖 MVD 视频模块或特定 FFmpeg 解码路径的商业游戏可能出现过场动画跳过、黑屏或解码异常 | v1.0 维持 `ENABLE_FFMPEG=OFF` 以精简依赖并规避编解码专利风险；后续排查商业游戏音画表现异常时，需注意区分 MVD/FFmpeg 解码缺失与 `OHAudio` 音频输出问题。 |
 | **musl libc 与 Android 假设差异** | 中 | `2127.1.1` 及内置依赖在鸿蒙 NDK 下编译报错 | Phase 1 专门梳理 `#ifdef __ANDROID__` / `#ifdef __OHOS__` 差异与缺失头文件，尽量不直接改动无关上游逻辑。 |
 | **断网审核驳回** | 中 | 隐私政策外链打不开、启动检测网络报错 | 所有隐私政策静态页打包进 `rawfile`；彻底移除网络初始化与联网检查逻辑；提审前在**飞行模式**完成全链路验证。 |
 | **API 20 向后兼容性误用** | 中 | 在 API 26 真机跑通但低版本 API 20 闪退 | 严格执行 `harmony-next.skills` 检查，所有新增系统 API 核对 `@since 20` 标记；高版本接口需加版本保护或替代方案。 |
@@ -267,13 +269,14 @@ azahar-ohos/
 - **前置动作**：核查本地 `harmony-next.skills` 与 `HarmonyOS-Design`；确认当前工程由 **DevEco Studio `26.0.1`** 手动创建的 `Native C++` 骨架（`entry` 模块、`Toolchain Default`）状态正常；初始化 Git、`.gitignore` 与 `third_party/azahar`（Tag `2127.1.1`）；提交本 `PRD.md`。
 - **核心目标**：
   1. 在保留 DevEco Studio `26.0.1` 工程脚手架兼容性的前提下，完成 `build-profile.json5` 与顶层 `CMakeLists.txt` 裁剪（API 20、`arm64-v8a`、CMake 统一强制 `C++20`、无 JIT、FastInterp、无联网、无桌面前端/冗余音频）。
-  2. 解决 musl libc 编译报错，产出可链接的原生共享库（`libazahar_ohos.so` 或统一后的 `libentry.so`）。
+  2. 解决 musl libc 编译报错，产出可链接的原生共享库（`libentry.so`）。
   3. 编写最简 `ohos_window` 与 `XComponent` 测试页，加载内置或测试路径下的开源 `.3dsx` Homebrew 程序。
 - **建议原子 Commit 拆分**：`docs(prd)` → `chore(git)` → `build(ndk)` → `fix(core)`（musl 适配）→ `feat(render)`（XComponent/EmuWindow 桥接）。
 - **验收标准**：
   - DevEco Studio `26.0.1` 零错误 Sync 并构建出 Release/Debug HAP（`arm64-v8a`）。
   - HarmonyOS 真机（`hdc` 安装）打开后不闪退，能正常渲染开源 `.3dsx` 画面帧。
   - 明确记录 Vulkan 与 GLES 3.2 在当前真机上的实测可用性与基础帧率。
+- **Phase 1 实测回填**：`-flto=thin` 已在 BiSheng Clang 15.0.4 + `ld.lld` 实测通过；Vulkan 与 OpenGL ES 3.2 双后端均在真机跑通 Homebrew 及商业游戏片头且无明显驱动异常，维持默认 Vulkan。
 
 ### Phase 2：音画与本地文件闭环（可玩原型）
 - **推荐模型**：C++ 核心（OHAudio / 线程 / `fd`）用高推理主力档；基础游戏库列表 UI 切快跑档。
