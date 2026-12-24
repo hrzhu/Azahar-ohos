@@ -177,13 +177,27 @@ async function cacheIconRgbaAsPng(
   }
 }
 
+const FOLDER_AUTH_SYSCAP: string = 'SystemCapability.FileManagement.AppFileService.FolderAuthorization';
+
+function supportsFolderAuthorization(): boolean {
+  try {
+    return canIUse(FOLDER_AUTH_SYSCAP);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Checks whether the URI already holds persistent read authorization, and if not,
- * attempts `fileShare.persistPermission`. Under zero-permission builds without the
- * restricted ACL `ohos.permission.FILE_ACCESS_PERSIST`, this gracefully catches
- * permission error 201 (or 13900001 / 801) and falls back to temporary picker access.
+ * attempts `fileShare.persistPermission`. Guarded by `canIUse` so devices without
+ * `FolderAuthorization` (or returning error 801 / 201 / 13900001) gracefully fall
+ * back to temporary picker access.
  */
 export async function tryPersistReadPermission(uri: string): Promise<boolean> {
+  if (!supportsFolderAuthorization()) {
+    hilog.info(DOMAIN, TAG, 'FolderAuthorization SysCap unavailable; using temporary URI access');
+    return false;
+  }
   const policy: fileShare.PolicyInfo = {
     uri: uri,
     operationMode: fileShare.OperationMode.READ_MODE,
@@ -215,10 +229,10 @@ export async function tryPersistReadPermission(uri: string): Promise<boolean> {
 
 /**
  * Attempts to activate persistent read authorization before opening a ROM URI.
- * Never throws when the app runs without `FILE_ACCESS_PERSIST`.
+ * Guarded by `canIUse` and never throws on unsupported devices or revoked URIs.
  */
 export async function tryActivateReadPermission(uri: string, knownPersisted: boolean): Promise<boolean> {
-  if (!knownPersisted) {
+  if (!knownPersisted || !supportsFolderAuthorization()) {
     return false;
   }
   const policies: fileShare.PolicyInfo[] = [{
@@ -233,6 +247,32 @@ export async function tryActivateReadPermission(uri: string, knownPersisted: boo
     hilog.info(DOMAIN, TAG, 'activatePermission failed (code=%{public}d, msg=%{public}s)',
       bErr.code ?? -1, bErr.message ?? '');
     return false;
+  }
+}
+
+/**
+ * Best-effort release of persistent read authorization when a library entry is removed.
+ * Guarded by `canIUse`; swallows any error and never touches the underlying user file.
+ */
+export async function tryRevokeReadPermission(uri: string, knownPersisted: boolean): Promise<void> {
+  if (uri.length === 0 || !knownPersisted || !supportsFolderAuthorization()) {
+    return;
+  }
+  const policies: fileShare.PolicyInfo[] = [{
+    uri: uri,
+    operationMode: fileShare.OperationMode.READ_MODE,
+  }];
+  try {
+    await fileShare.deactivatePermission(policies);
+  } catch (err) {
+    const bErr: BusinessError = err as BusinessError;
+    hilog.info(DOMAIN, TAG, 'deactivatePermission ignored (code=%{public}d)', bErr.code ?? -1);
+  }
+  try {
+    await fileShare.revokePermission(policies);
+  } catch (err) {
+    const bErr: BusinessError = err as BusinessError;
+    hilog.info(DOMAIN, TAG, 'revokePermission ignored (code=%{public}d)', bErr.code ?? -1);
   }
 }
 

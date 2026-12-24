@@ -21,7 +21,8 @@ import {
   RelinkRomResult,
   relinkRomWithPicker,
   SandboxRomItem,
-  toDisplayImageUri
+  toDisplayImageUri,
+  tryRevokeReadPermission
 } from '../utils/RomManager';
 import {
   formatFileSize,
@@ -288,8 +289,13 @@ struct Index {
 
   private async executeRemoveEntry(entry: GameEntry): Promise<void> {
     const result: RemoveEntryResult = await this.store.removeEntry(entry.id);
-    if (result.removed !== null && result.removed.iconCachePath.length > 0) {
-      deleteIconCacheFile(result.removed.iconCachePath);
+    if (result.removed !== null) {
+      if (!result.removed.isSandbox && result.removed.uriAuthPersisted) {
+        await tryRevokeReadPermission(result.removed.uri, true);
+      }
+      if (result.removed.iconCachePath.length > 0) {
+        deleteIconCacheFile(result.removed.iconCachePath);
+      }
     }
     this.brokenIconIds = this.brokenIconIds.filter((id: string) => id !== entry.id);
     this.allEntries = result.entries;
