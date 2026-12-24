@@ -15,6 +15,7 @@ export interface RuntimeStats {
 export const add: (a: number, b: number) => number;
 export const initEnv: (filesDir: string, resMgr?: Object) => string;
 export const resolveTestRomPath: () => string;
+export const listTestRoms: () => string[];
 export const onSurfaceCreated: (surfaceId: string, width: number, height: number) => boolean;
 export const onSurfaceChanged: (surfaceId: string, width: number, height: number) => void;
 export const onSurfaceDestroyed: (surfaceId: string) => void;

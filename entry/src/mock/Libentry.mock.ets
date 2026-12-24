@@ -10,6 +10,9 @@ const NativeMock: Record<string, Object> = {
   'resolveTestRomPath': (): string => {
     return '/data/storage/el2/base/haps/entry/files/roms/test.3dsx';
   },
+  'listTestRoms': (): string[] => {
+    return ['/data/storage/el2/base/haps/entry/files/roms/test.3dsx'];
+  },
   'onSurfaceCreated': (): boolean => {
     return true;
   },

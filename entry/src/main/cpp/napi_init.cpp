@@ -114,6 +114,19 @@ napi_value ResolveTestRomPath(napi_env env, napi_callback_info /*info*/) {
     return MakeString(env, AzaharOhos::CoreRunner::GetInstance().ResolveDefaultRomPath());
 }
 
+// listTestRoms(): string[]
+napi_value ListTestRoms(napi_env env, napi_callback_info /*info*/) {
+    const auto roms = AzaharOhos::CoreRunner::GetInstance().ListRomFiles();
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, roms.size(), &arr) != napi_ok) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < roms.size(); ++i) {
+        napi_set_element(env, arr, static_cast<uint32_t>(i), MakeString(env, roms[i]));
+    }
+    return arr;
+}
+
 // onSurfaceCreated(surfaceId: string, width: number, height: number): boolean
 napi_value OnSurfaceCreated(napi_env env, napi_callback_info info) {
     size_t argc = 3;
@@ -247,6 +260,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"initEnv", nullptr, InitEnv, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"resolveTestRomPath", nullptr, ResolveTestRomPath, nullptr, nullptr, nullptr, napi_default,
          nullptr},
+        {"listTestRoms", nullptr, ListTestRoms, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onSurfaceCreated", nullptr, OnSurfaceCreated, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"onSurfaceChanged", nullptr, OnSurfaceChanged, nullptr, nullptr, nullptr, napi_default,

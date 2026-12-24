@@ -3,6 +3,8 @@
 
 #include "core_host/core_runner.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -159,6 +161,41 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
     return resolved;
 }
 
+std::vector<std::string> CoreRunner::ListRomFiles() const {
+    std::string roms_dir_copy;
+    {
+        std::scoped_lock lock(state_mutex_);
+        roms_dir_copy = roms_dir_;
+    }
+
+    std::vector<std::string> roms;
+    if (roms_dir_copy.empty()) {
+        return roms;
+    }
+
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(roms_dir_copy, ec)) {
+        if (ec) {
+            break;
+        }
+        if (!entry.is_regular_file(ec)) {
+            continue;
+        }
+        std::string ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".3dsx") {
+            roms.push_back(entry.path().string());
+        }
+    }
+
+    std::sort(roms.begin(), roms.end(), [](const std::string& a, const std::string& b) {
+        return std::filesystem::path(a).filename().string() <
+               std::filesystem::path(b).filename().string();
+    });
+    return roms;
+}
+
 std::string CoreRunner::ResolveDefaultRomPath() const {
     std::string roms_dir_copy;
     {
@@ -174,17 +211,9 @@ std::string CoreRunner::ResolveDefaultRomPath() const {
         return preferred;
     }
 
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(roms_dir_copy, ec)) {
-        if (ec) {
-            break;
-        }
-        if (entry.is_regular_file(ec)) {
-            const auto ext = entry.path().extension().string();
-            if (ext == ".3dsx" || ext == ".3DSX") {
-                return entry.path().string();
-            }
-        }
+    const auto roms = ListRomFiles();
+    if (!roms.empty()) {
+        return roms.front();
     }
     return preferred;
 }

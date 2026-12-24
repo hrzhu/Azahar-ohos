@@ -53,6 +53,8 @@ class AzaharSurfaceController extends XComponentController {
 @Component
 struct Index {
   @State romPath: string = '';
+  @State romList: string[] = [];
+  @State selectedRomIndex: number = 0;
   @State activeBackend: number = BACKEND_VULKAN;
   @State runnerState: number = STATE_IDLE;
   @State surfaceReady: boolean = false;
@@ -74,12 +76,7 @@ struct Index {
     });
 
   aboutToAppear(): void {
-    const storedPath: string | undefined = AppStorage.get<string>('azahar_default_rom_path');
-    if (storedPath !== undefined && storedPath.length > 0) {
-      this.romPath = storedPath;
-    } else {
-      this.romPath = azaharNapi.resolveTestRomPath();
-    }
+    this.handleScanSandboxRom(true);
     this.refreshStats();
     this.pollTimerId = setInterval(() => {
       this.refreshStats();
@@ -147,10 +144,45 @@ struct Index {
     this.refreshStats();
   }
 
-  private handleScanSandboxRom(): void {
-    const resolved: string = azaharNapi.resolveTestRomPath();
-    this.romPath = resolved;
-    hilog.info(DOMAIN, TAG, 'Resolved sandbox .3dsx path: %{public}s', resolved);
+  private getFileName(fullPath: string): string {
+    const lastSlash: number = fullPath.lastIndexOf('/');
+    return lastSlash >= 0 ? fullPath.substring(lastSlash + 1) : fullPath;
+  }
+
+  private getRomSelectOptions(): SelectOption[] {
+    return this.romList.map((item: string): SelectOption => {
+      const option: SelectOption = { value: this.getFileName(item) };
+      return option;
+    });
+  }
+
+  private handleScanSandboxRom(isInitial: boolean = false): void {
+    const scanned: string[] = azaharNapi.listTestRoms();
+    this.romList = scanned;
+    if (scanned.length > 0) {
+      const existingIdx: number = this.romPath.length > 0 ? scanned.indexOf(this.romPath) : -1;
+      if (existingIdx >= 0) {
+        this.selectedRomIndex = existingIdx;
+      } else {
+        const storedDefault: string | undefined =
+          isInitial ? AppStorage.get<string>('azahar_default_rom_path') : undefined;
+        const defaultIdx: number = storedDefault !== undefined ? scanned.indexOf(storedDefault) : -1;
+        this.selectedRomIndex = defaultIdx >= 0 ? defaultIdx : 0;
+        this.romPath = scanned[this.selectedRomIndex];
+      }
+      hilog.info(DOMAIN, TAG, 'Scanned %{public}d .3dsx files, selected=%{public}s',
+        scanned.length, this.romPath);
+    } else {
+      this.selectedRomIndex = 0;
+      if (this.romPath.length === 0) {
+        const storedPath: string | undefined = AppStorage.get<string>('azahar_default_rom_path');
+        this.romPath = (storedPath !== undefined && storedPath.length > 0)
+          ? storedPath
+          : azaharNapi.resolveTestRomPath();
+      }
+      hilog.info(DOMAIN, TAG, 'No .3dsx files found in sandbox roms dir, fallback=%{public}s',
+        this.romPath);
+    }
   }
 
   build() {
@@ -185,32 +217,69 @@ struct Index {
         }
         .width('100%')
 
-        // Sandbox .3dsx Path Input + Auto-Resolve
-        Row({ space: 8 }) {
-          TextInput({ text: this.romPath, placeholder: '输入沙箱 .3dsx 路径' })
-            .fontSize(12)
-            .fontColor($r('app.color.smoke_text_primary'))
-            .backgroundColor($r('app.color.smoke_input_bg'))
-            .height(40)
-            .layoutWeight(1)
-            .enabled(!this.isRunning() && !this.isBusyTransition())
-            .onChange((val: string) => {
-              this.romPath = val;
-            })
+        // Sandbox .3dsx Selector + Path Input + Auto-Scan
+        if (this.romList.length > 0) {
+          Row({ space: 8 }) {
+            Select(this.getRomSelectOptions())
+              .selected(this.selectedRomIndex)
+              .value(this.getFileName(this.romList[this.selectedRomIndex] ?? this.romPath))
+              .font({ size: 13, weight: FontWeight.Medium })
+              .fontColor($r('app.color.smoke_text_primary'))
+              .selectedOptionFont({ size: 13, weight: FontWeight.Bold })
+              .optionFont({ size: 13 })
+              .backgroundColor($r('app.color.smoke_input_bg'))
+              .height(40)
+              .layoutWeight(1)
+              .enabled(!this.isRunning() && !this.isBusyTransition())
+              .onSelect((index: number) => {
+                if (index >= 0 && index < this.romList.length) {
+                  this.selectedRomIndex = index;
+                  this.romPath = this.romList[index];
+                  hilog.info(DOMAIN, TAG, 'Selected .3dsx [%{public}d]: %{public}s',
+                    index, this.romPath);
+                }
+              })
 
-          Button('扫描沙箱')
-            .type(ButtonType.Normal)
-            .borderRadius(8)
-            .height(40)
-            .fontSize(12)
-            .fontColor($r('app.color.smoke_text_primary'))
-            .backgroundColor($r('app.color.smoke_input_bg'))
-            .enabled(!this.isRunning() && !this.isBusyTransition())
-            .onClick(() => {
-              this.handleScanSandboxRom();
-            })
+            Button(`扫描 (${this.romList.length})`)
+              .type(ButtonType.Normal)
+              .borderRadius(8)
+              .height(40)
+              .fontSize(12)
+              .fontColor($r('app.color.smoke_text_primary'))
+              .backgroundColor($r('app.color.smoke_input_bg'))
+              .enabled(!this.isRunning() && !this.isBusyTransition())
+              .onClick(() => {
+                this.handleScanSandboxRom(false);
+              })
+          }
+          .width('100%')
+        } else {
+          Row({ space: 8 }) {
+            TextInput({ text: this.romPath, placeholder: '输入沙箱 .3dsx 路径' })
+              .fontSize(12)
+              .fontColor($r('app.color.smoke_text_primary'))
+              .backgroundColor($r('app.color.smoke_input_bg'))
+              .height(40)
+              .layoutWeight(1)
+              .enabled(!this.isRunning() && !this.isBusyTransition())
+              .onChange((val: string) => {
+                this.romPath = val;
+              })
+
+            Button('扫描沙箱')
+              .type(ButtonType.Normal)
+              .borderRadius(8)
+              .height(40)
+              .fontSize(12)
+              .fontColor($r('app.color.smoke_text_primary'))
+              .backgroundColor($r('app.color.smoke_input_bg'))
+              .enabled(!this.isRunning() && !this.isBusyTransition())
+              .onClick(() => {
+                this.handleScanSandboxRom(false);
+              })
+          }
+          .width('100%')
         }
-        .width('100%')
 
         // Backend Switch (Vulkan / OpenGL ES 3.2) + Start/Stop Button
         Row({ space: 8 }) {
