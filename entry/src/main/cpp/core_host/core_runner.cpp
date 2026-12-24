@@ -415,10 +415,19 @@ bool CoreRunner::Start(const std::string& rom_path) {
 }
 
 void CoreRunner::Stop() {
-    stop_requested_.store(true, std::memory_order_release);
-    Core::System::GetInstance().SendSignal(Core::System::Signal::Shutdown);
-
     const auto cur = state_.load(std::memory_order_acquire);
+    const bool active =
+        (cur == RunnerState::Starting || cur == RunnerState::Running ||
+         cur == RunnerState::Stopping);
+    if (!active && !emu_thread_.joinable()) {
+        return;
+    }
+
+    stop_requested_.store(true, std::memory_order_release);
+    if (active) {
+        Core::System::GetInstance().SendSignal(Core::System::Signal::Shutdown);
+    }
+
     if (cur == RunnerState::Starting || cur == RunnerState::Running) {
         SetStatus(RunnerState::Stopping, "正在安全停止模拟线程...");
     }
