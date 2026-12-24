@@ -26,6 +26,7 @@
 | 2026-12-24 | v1.0.2 | 确认向导 C++ 标准选 `Toolchain Default`（由 CMake 统一强制 `C++20`）；锁定纯 Gemini 分档模型策略并更新 Commit 示例 | `docs(prd): 锁定 Toolchain Default 基线与纯 Gemini 模型分工策略` |
 | 2026-12-24 | v1.0.3 | 实查 Azahar `2127.1.1` CMake 与鸿蒙 NDK 头文件：校准实际裁剪开关名（`ENABLE_ROOM`/`ENABLE_GENERIC` 等）、平台宏（`VK_USE_PLATFORM_OHOS`/`OHOS_PLATFORM`）并锁定沿用 `libentry.so` | `docs(prd): 校准 Azahar 2127.1.1 实际 CMake 裁剪开关与鸿蒙 NDK 平台宏` |
 | 2026-12-25 | v1.0.4 | 统一全篇共享库命名为 `libentry.so`（含 `types/libentry/`）；回填 Phase 1 真机双后端与 ThinLTO 实测结论；补充 `ENABLE_FFMPEG=OFF` 风险排查备忘；确认保留 `.3ds`/`.cci`/`.cxi`/`.3dsx` 四格式支持 | `docs(prd): 同步 Phase 1 实测结果、libentry 命名与 FFmpeg 风险备忘` |
+| 2026-12-25 | v1.0.5 | 实查 API 20/26 SDK 确认 `fileShare.persistPermission`/`activatePermission` 依赖受限 ACL 权限 `ohos.permission.FILE_ACCESS_PERSIST`，补充零权限单机应用下的 URI 临时授权与降级恢复策略 | `docs(prd): 补充 API 20 URI 权限持久化实测与降级策略` |
 
 ---
 
@@ -181,7 +182,10 @@ azahar-ohos/
 ## 6. 功能需求详述
 
 ### FR-01 游戏库与本地文件管理
-1. **ROM 导入**：通过系统 `DocumentViewPicker` 选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件；获取并持久化 URI 访问权限，启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
+1. **ROM 导入**：通过系统 `DocumentViewPicker` 选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件；启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
+   - **API 20 URI 权限持久化策略（零权限红线适配）**：经核查本地 API 20~26 SDK 声明（`@ohos.fileshare.d.ts`），`fileShare.persistPermission`、`activatePermission`、`revokePermission`、`deactivatePermission` 均强制要求受限 ACL 权限 `ohos.permission.FILE_ACCESS_PERSIST`；而在零 `requestPermissions` 单机合规前提下，仅 `fileShare.checkPersistentPermission` 无需该权限。因此采用**优雅降级策略**：
+     - 导入时先调用 `checkPersistentPermission` 检查，若未持久化则尝试调用 `persistPermission` 并捕获受限错误（如 `201` / `13900001` / `801`），降级记录为临时授权状态（不弹窗申请任何权限、不向 `module.json5` 添加 `requestPermissions`）。
+     - 启动前若该条目曾成功持久化，先尝试 `activatePermission`；若冷启动后临时授权失效导致 `openSync` 失败，将列表项标记为「原文件授权已失效」，引导用户一键点击「重新定位」拉起 `DocumentViewPicker` 恢复授权并更新条目 URI。
 2. **元数据解析与展示**：从 ROM 头部提取应用图标（如有）与游戏名称，展示名称、格式标签、文件大小与上次游玩时间；若用户原文件被移动/删除或授权失效，列表项给予友好状态提示并支持重新定位或移除记录。
 3. **列表管理**：支持按最近游玩/名称排序、搜索过滤、长按或菜单移除记录（**仅删除列表引用，不删除用户磁盘原文件**）。
 4. **存档管理**：支持查看与通过系统选择器导出应用沙箱内的游戏存档目录（`sdmc/`、`nand/`）。
