@@ -384,6 +384,19 @@ struct EmulationPage {
     }
   }
 
+  // Center overlays inside a tall top safe-area band (status bar / cutout) instead of covering game content.
+  // Extra horizontal inset so overlays in the top band clear the screen's rounded corners.
+  private getTopBarSideInsetVp(itemHeightVp: number): number {
+    return this.topAvoidVp >= itemHeightVp + 4 ? 18 : 0;
+  }
+
+  private getTopBarOffsetVp(itemHeightVp: number): number {
+    if (this.topAvoidVp >= itemHeightVp + 4) {
+      return (this.topAvoidVp - itemHeightVp) / 2;
+    }
+    return this.topAvoidVp;
+  }
+
   private updateAvoidInsets(win: window.Window): void {
     try {
       const uiCtx = this.getUIContext();
@@ -1293,7 +1306,7 @@ struct EmulationPage {
             isPaused: this.isPaused(),
           })
         }
-        .position({ left: this.leftAvoidVp, top: this.topAvoidVp })
+        .position({ left: this.leftAvoidVp + this.getTopBarSideInsetVp(24), top: this.getTopBarOffsetVp(24) })
         .hitTestBehavior(HitTestMode.None)
         .focusable(false)
       }
@@ -1334,7 +1347,7 @@ struct EmulationPage {
             this.openMenuAndPause();
           })
         }
-        .position({ right: this.rightAvoidVp, top: this.topAvoidVp })
+        .position({ right: this.rightAvoidVp + 18, top: this.getTopBarOffsetVp(36) })
         .focusable(false)
       }
 
