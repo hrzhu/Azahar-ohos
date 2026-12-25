@@ -5,7 +5,12 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import azaharNapi, { GamepadButtonBinding } from 'libentry.so';
-import { Button3DSValue, ScreenLayoutModeValue } from '../utils/NativeContract';
+import {
+  Button3DSValue,
+  GraphicsBackendValue,
+  ResolutionFactorValue,
+  ScreenLayoutModeValue
+} from '../utils/NativeContract';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharControlPrefs';
@@ -23,15 +28,22 @@ export interface SavedGamepadBinding {
 }
 
 export interface ControlPreferences {
+  // Graphics settings
+  graphicsBackend: number;
+  resolutionFactor: number;
+  frameLimitEnabled: boolean;
+  // Vulkan-only, applied by C++ at next Start/Restart. Default OFF (v1.0.8) for on-device A/B checks.
+  asyncShaderCompilation: boolean;
+  showFpsOverlay: boolean;
+  // Audio settings (true = enabled, synced bidirectionally with in-game mute toggle)
+  audioEnabled: boolean;
+  // Controls & display settings
   portraitLayoutMode: number;
   landscapeLayoutMode: number;
   swapScreen: boolean;
   virtualPadOpacity: number;
   hapticFeedbackEnabled: boolean;
   autoHidePadOnGamepad: boolean;
-  showFpsOverlay: boolean;
-  // Vulkan-only, applied by C++ at next Start/Restart. Default OFF (v1.0.8) for on-device A/B checks.
-  asyncShaderCompilation: boolean;
   hasCustomGamepadMapping: boolean;
   gamepadBindings: SavedGamepadBinding[];
 }
@@ -57,16 +69,32 @@ function isValidButton3DS(btn: number): boolean {
   return Number.isInteger(btn) && btn >= Button3DSValue.A && btn <= Button3DSValue.HOME;
 }
 
+function sanitizeGraphicsBackend(value: number): number {
+  return value === GraphicsBackendValue.GLES
+    ? GraphicsBackendValue.GLES
+    : GraphicsBackendValue.VULKAN;
+}
+
+function sanitizeResolutionFactor(value: number): number {
+  return value === ResolutionFactorValue.HD_2X
+    ? ResolutionFactorValue.HD_2X
+    : ResolutionFactorValue.NATIVE_1X;
+}
+
 function createDefaultPreferences(): ControlPreferences {
   return {
+    graphicsBackend: GraphicsBackendValue.VULKAN,
+    resolutionFactor: ResolutionFactorValue.NATIVE_1X,
+    frameLimitEnabled: true,
+    asyncShaderCompilation: false,
+    showFpsOverlay: true,
+    audioEnabled: true,
     portraitLayoutMode: ScreenLayoutModeValue.AUTO,
     landscapeLayoutMode: ScreenLayoutModeValue.AUTO,
     swapScreen: false,
     virtualPadOpacity: VIRTUAL_PAD_OPACITY_DEFAULT,
     hapticFeedbackEnabled: true,
     autoHidePadOnGamepad: true,
-    showFpsOverlay: true,
-    asyncShaderCompilation: false,
     hasCustomGamepadMapping: false,
     gamepadBindings: [],
   };
@@ -95,6 +123,16 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
   }
 
   return {
+    graphicsBackend: typeof raw.graphicsBackend === 'number'
+      ? sanitizeGraphicsBackend(raw.graphicsBackend)
+      : def.graphicsBackend,
+    resolutionFactor: typeof raw.resolutionFactor === 'number'
+      ? sanitizeResolutionFactor(raw.resolutionFactor)
+      : def.resolutionFactor,
+    frameLimitEnabled: raw.frameLimitEnabled !== false,
+    asyncShaderCompilation: raw.asyncShaderCompilation === true,
+    showFpsOverlay: raw.showFpsOverlay !== false,
+    audioEnabled: raw.audioEnabled !== false,
     portraitLayoutMode: typeof raw.portraitLayoutMode === 'number'
       ? sanitizeLayoutMode(raw.portraitLayoutMode, def.portraitLayoutMode)
       : def.portraitLayoutMode,
@@ -107,8 +145,6 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
       : def.virtualPadOpacity,
     hapticFeedbackEnabled: raw.hapticFeedbackEnabled !== false,
     autoHidePadOnGamepad: raw.autoHidePadOnGamepad !== false,
-    showFpsOverlay: raw.showFpsOverlay !== false,
-    asyncShaderCompilation: raw.asyncShaderCompilation === true,
     hasCustomGamepadMapping: raw.hasCustomGamepadMapping === true,
     gamepadBindings: bindings,
   };
@@ -158,14 +194,18 @@ export class ControlPreferencesStore {
 
   getSnapshot(): ControlPreferences {
     return {
+      graphicsBackend: this.config.graphicsBackend,
+      resolutionFactor: this.config.resolutionFactor,
+      frameLimitEnabled: this.config.frameLimitEnabled,
+      asyncShaderCompilation: this.config.asyncShaderCompilation,
+      showFpsOverlay: this.config.showFpsOverlay,
+      audioEnabled: this.config.audioEnabled,
       portraitLayoutMode: this.config.portraitLayoutMode,
       landscapeLayoutMode: this.config.landscapeLayoutMode,
       swapScreen: this.config.swapScreen,
       virtualPadOpacity: this.config.virtualPadOpacity,
       hapticFeedbackEnabled: this.config.hapticFeedbackEnabled,
       autoHidePadOnGamepad: this.config.autoHidePadOnGamepad,
-      showFpsOverlay: this.config.showFpsOverlay,
-      asyncShaderCompilation: this.config.asyncShaderCompilation,
       hasCustomGamepadMapping: this.config.hasCustomGamepadMapping,
       gamepadBindings: cloneBindings(this.config.gamepadBindings),
     };
@@ -181,6 +221,30 @@ export class ControlPreferencesStore {
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'Failed to persist control preferences: %{public}s', JSON.stringify(err));
     }
+  }
+
+  async setGraphicsBackend(backend: number): Promise<ControlPreferences> {
+    this.config.graphicsBackend = sanitizeGraphicsBackend(backend);
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setResolutionFactor(factor: number): Promise<ControlPreferences> {
+    this.config.resolutionFactor = sanitizeResolutionFactor(factor);
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setFrameLimitEnabled(enabled: boolean): Promise<ControlPreferences> {
+    this.config.frameLimitEnabled = enabled;
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setAudioEnabled(enabled: boolean): Promise<ControlPreferences> {
+    this.config.audioEnabled = enabled;
+    await this.persist();
+    return this.getSnapshot();
   }
 
   async setPortraitLayoutMode(mode: number): Promise<ControlPreferences> {
@@ -243,6 +307,32 @@ export class ControlPreferencesStore {
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'Failed to replay async shader preference: %{public}s', JSON.stringify(err));
     }
+  }
+
+  /**
+   * Replays all persisted core settings (graphics backend, resolution factor, frame limiter,
+   * async shaders, audio mute, and custom gamepad bindings) to C++ before starting a session.
+   */
+  replayAllCorePreferencesToNative(applyBackend: boolean = true): void {
+    try {
+      if (applyBackend) {
+        azaharNapi.setGraphicsBackend(this.config.graphicsBackend);
+      }
+      azaharNapi.setResolutionFactor(this.config.resolutionFactor);
+      azaharNapi.setFrameLimitEnabled(this.config.frameLimitEnabled);
+      azaharNapi.setAsyncShaderCompilation(this.config.asyncShaderCompilation);
+      azaharNapi.setAudioMuted(!this.config.audioEnabled);
+      hilog.info(DOMAIN, TAG,
+        'Replayed core prefs: backend=%{public}d res=%{public}dx frameLimit=%{public}s asyncShader=%{public}s audio=%{public}s',
+        this.config.graphicsBackend,
+        this.config.resolutionFactor,
+        String(this.config.frameLimitEnabled),
+        String(this.config.asyncShaderCompilation),
+        String(this.config.audioEnabled));
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'Failed to replay core preferences: %{public}s', JSON.stringify(err));
+    }
+    this.replayGamepadMappingToNative();
   }
 
   async saveGamepadBindings(bindings: GamepadButtonBinding[]): Promise<ControlPreferences> {

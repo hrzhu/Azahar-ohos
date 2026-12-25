@@ -202,10 +202,12 @@ struct EmulationPage {
 
   aboutToAppear(): void {
     this.readRouteParams();
+    const initialPrefs: ControlPreferences = this.controlStore.getSnapshot();
+    this.activeBackend = initialPrefs.graphicsBackend;
+    this.isMuted = !initialPrefs.audioEnabled;
     try {
-      azaharNapi.setGraphicsBackend(GraphicsBackendValue.VULKAN);
-      this.activeBackend = GraphicsBackendValue.VULKAN;
-      this.isMuted = azaharNapi.isAudioMuted();
+      azaharNapi.setGraphicsBackend(initialPrefs.graphicsBackend);
+      azaharNapi.setAudioMuted(!initialPrefs.audioEnabled);
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'Init backend/audio state failed: %{public}s', JSON.stringify(err));
     }
@@ -291,10 +293,16 @@ struct EmulationPage {
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
     this.showFpsOverlay = prefs.showFpsOverlay;
     this.asyncShaderCompilation = prefs.asyncShaderCompilation;
+    this.isMuted = !prefs.audioEnabled;
 
-    // Replay before the first Start: C++ latches it into Settings in ApplyCoreSettings().
-    this.controlStore.replayAsyncShaderToNative();
-    this.controlStore.replayGamepadMappingToNative();
+    // Replay all persisted core preferences (backend, resolution, frame limit, async shaders,
+    // audio mute, gamepad mapping) before the first Start: C++ latches them in ApplyCoreSettings().
+    const backendChanged: boolean = this.activeBackend !== prefs.graphicsBackend;
+    this.controlStore.replayAllCorePreferencesToNative(true);
+    if (backendChanged) {
+      this.activeBackend = prefs.graphicsBackend;
+      this.pendingAutoLaunch = true;
+    }
     this.applyScreenLayoutToNative();
   }
 
@@ -744,7 +752,8 @@ struct EmulationPage {
       return;
     }
 
-    // Ensure persisted core preferences (async shaders) reach C++ before the session starts.
+    // Ensure all persisted core preferences (backend, resolution, frame limit, async shaders,
+    // audio, layout, gamepad mapping) reach C++ before the session starts.
     if (this.prefsReady !== null) {
       try {
         await this.prefsReady;
@@ -752,6 +761,14 @@ struct EmulationPage {
         // Fall back to native defaults if preferences failed to load
       }
     }
+    const latestPrefs: ControlPreferences = this.controlStore.getSnapshot();
+    if (this.activeBackend !== latestPrefs.graphicsBackend) {
+      this.pendingAutoLaunch = true;
+      azaharNapi.setGraphicsBackend(latestPrefs.graphicsBackend);
+      this.activeBackend = latestPrefs.graphicsBackend;
+      return;
+    }
+    this.controlStore.replayAllCorePreferencesToNative(false);
 
     let launchRes: LaunchResult;
     if (this.isSandbox) {
@@ -1074,6 +1091,7 @@ struct EmulationPage {
     try {
       azaharNapi.setAudioMuted(muted);
       this.isMuted = azaharNapi.isAudioMuted();
+      this.controlStore.setAudioEnabled(!this.isMuted).catch(() => {});
     } catch {
       // Ignore audio toggle failure
     }
@@ -1173,6 +1191,7 @@ struct EmulationPage {
     this.pendingAutoLaunch = true;
     azaharNapi.setGraphicsBackend(targetBackend);
     this.activeBackend = targetBackend;
+    this.controlStore.setGraphicsBackend(targetBackend).catch(() => {});
     this.statusText = `正在切换至 ${getBackendShortLabel(targetBackend)}...`;
   }
 

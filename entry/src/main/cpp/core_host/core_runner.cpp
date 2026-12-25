@@ -435,6 +435,28 @@ bool CoreRunner::GetAsyncShaderCompilation() const {
     return async_shader_compilation_.load(std::memory_order_acquire);
 }
 
+void CoreRunner::SetResolutionFactor(int32_t factor) {
+    const int32_t clamped = (factor == 2) ? 2 : 1;
+    resolution_factor_.store(clamped, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Internal resolution factor set to %{public}dx (applies on next start)", clamped);
+}
+
+int32_t CoreRunner::GetResolutionFactor() const {
+    return resolution_factor_.load(std::memory_order_acquire);
+}
+
+void CoreRunner::SetFrameLimitEnabled(bool enabled) {
+    frame_limit_enabled_.store(enabled, std::memory_order_release);
+    Settings::values.frame_limit.SetValue(enabled ? 100.0 : 0.0);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Frame limiter set to %{public}s", enabled ? "ON (100%)" : "OFF (unlimited)");
+}
+
+bool CoreRunner::GetFrameLimitEnabled() const {
+    return frame_limit_enabled_.load(std::memory_order_acquire);
+}
+
 void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     // 1. Strict Redline: Zero JIT / FastInterp only (preserves W^X memory protection)
     Settings::values.use_cpu_jit.SetValue(false);
@@ -479,7 +501,9 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
         Settings::values.graphics_api.SetValue(Settings::GraphicsAPI::OpenGL);
         Settings::values.use_gles.SetValue(true);
     }
-    Settings::values.resolution_factor.SetValue(1);
+    const int32_t res_factor =
+        (resolution_factor_.load(std::memory_order_acquire) == 2) ? 2 : 1;
+    Settings::values.resolution_factor.SetValue(static_cast<u32>(res_factor));
     Settings::values.use_hw_shader.SetValue(true);
     Settings::values.shaders_accurate_mul.SetValue(true);
     Settings::values.spirv_shader_gen.SetValue(true);
@@ -495,7 +519,8 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.async_presentation.SetValue(true);
     Settings::values.use_disk_shader_cache.SetValue(true);
     Settings::values.use_vsync.SetValue(false);
-    Settings::values.frame_limit.SetValue(100.0);
+    const bool frame_limit = frame_limit_enabled_.load(std::memory_order_acquire);
+    Settings::values.frame_limit.SetValue(frame_limit ? 100.0 : 0.0);
     Settings::values.layout_option.SetValue(Settings::LayoutOption::Default);
     Settings::values.portrait_layout_option.SetValue(
         Settings::PortraitLayoutOption::PortraitTopFullWidth);

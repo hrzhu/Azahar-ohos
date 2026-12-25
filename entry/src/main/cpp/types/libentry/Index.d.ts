@@ -245,6 +245,18 @@ export const isAudioPaused: () => boolean;
 export const setAsyncShaderCompilation: (enabled: boolean) => void;
 export const getAsyncShaderCompilation: () => boolean;
 
+/**
+ * Internal resolution scaling factor (1 or 2, default 1). Applies on the next start/restart.
+ */
+export const setResolutionFactor: (factor: number) => void;
+export const getResolutionFactor: () => number;
+
+/**
+ * Frame limiter toggle (default true = 100% speed, false = unlimited).
+ */
+export const setFrameLimitEnabled: (enabled: boolean) => void;
+export const getFrameLimitEnabled: () => boolean;
+
 export const setButtonState: (button: number, pressed: boolean) => void;
 export const setAnalogState: (analog: number, x: number, y: number) => void;
 export const setMicBlowing: (active: boolean) => void;

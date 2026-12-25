@@ -11,7 +11,8 @@ const NativeMock: Record<string, Object> = {
     const dirs: SaveDirectories = {
       userDir: '/data/storage/el2/base/haps/entry/files/azahar/',
       sdmcDir: '/data/storage/el2/base/haps/entry/files/azahar/sdmc/',
-      nandDir: '/data/storage/el2/base/haps/entry/files/azahar/nand/'
+      nandDir: '/data/storage/el2/base/haps/entry/files/azahar/nand/',
+      statesDir: '/data/storage/el2/base/haps/entry/files/azahar/states/'
     };
     return dirs;
   },
@@ -73,6 +74,16 @@ const NativeMock: Record<string, Object> = {
   'getAsyncShaderCompilation': (): boolean => {
     return false;
   },
+  'setResolutionFactor': (): void => {
+  },
+  'getResolutionFactor': (): number => {
+    return 1;
+  },
+  'setFrameLimitEnabled': (): void => {
+  },
+  'getFrameLimitEnabled': (): boolean => {
+    return true;
+  },
   'parseRomMetadata': (): RomMetadata => {
     const meta: RomMetadata = {
       ok: true,
@@ -105,7 +116,10 @@ const NativeMock: Record<string, Object> = {
       totalFrames: 0,
       statusText: 'Mock Ready',
       lastErrorCode: 0,
-      lastError: ''
+      lastError: '',
+      gamepadConnectedCount: 0,
+      activeGamepadName: '',
+      lastGamepadInputMs: 0
     };
     return stats;
   }

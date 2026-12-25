@@ -130,6 +130,16 @@ public:
     void SetAsyncShaderCompilation(bool enabled);
     bool GetAsyncShaderCompilation() const;
 
+    /// Internal resolution scaling factor (1 or 2, default 1).
+    /// Applied by ApplyCoreSettings() at the next Start/Restart.
+    void SetResolutionFactor(int32_t factor);
+    int32_t GetResolutionFactor() const;
+
+    /// Frame limiter toggle (default true -> 100%, false -> 0% unlimited).
+    /// Applied by ApplyCoreSettings() and also synced to Settings::values.frame_limit.
+    void SetFrameLimitEnabled(bool enabled);
+    bool GetFrameLimitEnabled() const;
+
     /// Emulation lifecycle controls (thread-safe)
     bool Start(const std::string& rom_path);
     LaunchResult StartWithPath(const std::string& rom_path);
@@ -251,6 +261,8 @@ private:
 
     std::atomic<GraphicsBackend> selected_backend_{GraphicsBackend::Vulkan};
     std::atomic<bool> async_shader_compilation_{false};
+    std::atomic<int32_t> resolution_factor_{1};
+    std::atomic<bool> frame_limit_enabled_{true};
     std::atomic<RunnerState> state_{RunnerState::Idle};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> present_stop_{false};

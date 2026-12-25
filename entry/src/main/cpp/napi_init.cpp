@@ -418,6 +418,50 @@ napi_value GetAsyncShaderCompilation(napi_env env, napi_callback_info /*info*/) 
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetAsyncShaderCompilation());
 }
 
+// setResolutionFactor(factor: number): void  (1 or 2, default 1)
+napi_value SetResolutionFactor(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setResolutionFactor requires factor (1 or 2)");
+        return nullptr;
+    }
+    int32_t factor = 1;
+    if (napi_get_value_int32(env, argv[0], &factor) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "factor must be a number");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetResolutionFactor(factor);
+    return MakeUndefined(env);
+}
+
+// getResolutionFactor(): number
+napi_value GetResolutionFactor(napi_env env, napi_callback_info /*info*/) {
+    return MakeInt32(env, AzaharOhos::CoreRunner::GetInstance().GetResolutionFactor());
+}
+
+// setFrameLimitEnabled(enabled: boolean): void
+napi_value SetFrameLimitEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setFrameLimitEnabled requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetFrameLimitEnabled(enabled);
+    return MakeUndefined(env);
+}
+
+// getFrameLimitEnabled(): boolean
+napi_value GetFrameLimitEnabled(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetFrameLimitEnabled());
+}
+
 // setAudioPaused(paused: boolean): void
 napi_value SetAudioPaused(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -903,6 +947,14 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setAsyncShaderCompilation", nullptr, SetAsyncShaderCompilation, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"getAsyncShaderCompilation", nullptr, GetAsyncShaderCompilation, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setResolutionFactor", nullptr, SetResolutionFactor, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getResolutionFactor", nullptr, GetResolutionFactor, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setFrameLimitEnabled", nullptr, SetFrameLimitEnabled, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getFrameLimitEnabled", nullptr, GetFrameLimitEnabled, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},

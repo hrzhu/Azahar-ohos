@@ -18,6 +18,11 @@ export class GraphicsBackendValue {
   static readonly VULKAN: number = 2;
 }
 
+export class ResolutionFactorValue {
+  static readonly NATIVE_1X: number = 1;
+  static readonly HD_2X: number = 2;
+}
+
 export class LaunchErrorCodeValue {
   static readonly SUCCESS: number = 0;
   static readonly INVALID_ARGUMENT: number = 1;
@@ -106,6 +111,10 @@ export function getBackendLabel(backend: number): string {
 
 export function getBackendShortLabel(backend: number): string {
   return backend === GraphicsBackendValue.GLES ? 'GLES 3.2' : 'Vulkan';
+}
+
+export function getResolutionFactorLabel(factor: number): string {
+  return factor === ResolutionFactorValue.HD_2X ? '2x 高清' : '1x 原生（推荐）';
 }
 
 /**
