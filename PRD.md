@@ -28,6 +28,7 @@
 | 2026-12-25 | v1.0.4 | 统一全篇共享库命名为 `libentry.so`（含 `types/libentry/`）；回填 Phase 1 真机双后端与 ThinLTO 实测结论；补充 `ENABLE_FFMPEG=OFF` 风险排查备忘；确认保留 `.3ds`/`.cci`/`.cxi`/`.3dsx` 四格式支持 | `docs(prd): 同步 Phase 1 实测结果、libentry 命名与 FFmpeg 风险备忘` |
 | 2026-12-25 | v1.0.5 | 实查 API 20/26 SDK 确认 `fileShare.persistPermission`/`activatePermission` 依赖受限 ACL 权限 `ohos.permission.FILE_ACCESS_PERSIST`，补充零权限单机应用下的 URI 临时授权与降级恢复策略 | `docs(prd): 补充 API 20 URI 权限持久化实测与降级策略` |
 | 2026-12-25 | v1.0.6 | 真机实测验证 `ohos.permission.FILE_ACCESS_PERSIST` 为静默普通权限且杀进程冷启动可直接免重定位启动外置 ROM；将权限基线更新为仅声明 `FILE_ACCESS_PERSIST`，保留 `canIUse` 能力检测与重新定位降级分支 | `docs(prd): 更新权限基线为仅声明静默 FILE_ACCESS_PERSIST 并记录真机持久化结论` |
+| 2026-12-25 | v1.0.7 | 补充 Game Controller Kit C API（`libohgame_controller.z.so`）`@since 21` 实查结论与运行时 `dlopen`/`dlsym` API 20 优雅降级策略；新增 `ohos.permission.VIBRATE` 静默普通权限支持 `FR-04` 虚拟手柄触感反馈，权限基线更新为仅声明 2 项静默权限 | `docs(prd): 同步 Game Controller Kit API 21 动态加载兼容策略与 VIBRATE 静默权限基线` |
 
 ---
 
@@ -49,7 +50,7 @@
    - **决策**：同时编译并接入 Vulkan 与 OpenGL ES 3.2，默认 Vulkan，允许用户在设置内一键切回 OpenGL ES 3.2。
 4. **原生音频与外设接口**
    - 音频放弃 Cubeb/OpenAL/Oboe，直接使用鸿蒙 NDK **OHAudio** 实现轻量级低延迟 PCM 输出。
-   - 物理手柄直接接入 API 20 **Game Controller Kit C API**。
+   - 物理手柄通过运行时 `dlopen`/`dlsym` 动态加载 **Game Controller Kit C API**（`libohgame_controller.z.so`，实查符号为 `@since 21`），仅解析 `@since 21` 接口；API 20 机型优雅降级不崩溃，`libentry.so` 保持 100% API 20 动态依赖兼容。
 
 ---
 
@@ -127,7 +128,7 @@
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
 | **存档能力** | 游戏内原生存档（`sdmc`/`nand`）+ 3~5 个快捷即时存档槽位 + 存档目录查看/导出 | 云同步、自动定时快照 |
-| **权限策略** | **仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`**（专用于持久化用户通过 `DocumentViewPicker` 主动选择的 ROM URI，无运行时权限弹窗，不赋予任意目录读写权）；严禁声明网络/相机/麦克风/定位/危险存储权限 | 任何需弹窗向用户申请的运行时危险权限及 `INTERNET` 等联网权限 |
+| **权限策略** | **仅声明 2 项系统静默普通权限（`system_grant`，无运行时弹窗）**：`ohos.permission.FILE_ACCESS_PERSIST`（持久化用户通过 `DocumentViewPicker` 主动选取的 ROM URI）与 `ohos.permission.VIBRATE`（`FR-04` 虚拟手柄轻震动触感反馈）；严禁声明 `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何危险权限 | 任何需弹窗向用户申请的运行时危险权限及 `INTERNET`、`BLUETOOTH` 等联网/敏感权限 |
 
 ---
 
@@ -154,7 +155,7 @@ azahar-ohos/
 └── entry/
     ├── build-profile.json5           # DevEco Studio 26.0.1 / arm64-v8a / Release -O3 / c++_shared / ThinLTO
     └── src/main/
-        ├── module.json5              # deviceTypes: ["phone"]，仅声明静默权限 FILE_ACCESS_PERSIST
+        ├── module.json5              # deviceTypes: ["phone"]，仅声明 2 项静默权限 FILE_ACCESS_PERSIST 与 VIBRATE
         ├── resources/rawfile/
         │   └── privacy.html          # 本地离线隐私政策静态页
         ├── cpp/
@@ -214,7 +215,7 @@ azahar-ohos/
    - 包含：Circle Pad（模拟摇杆）、D-Pad（十字键）、A/B/X/Y、L/R/ZL/ZR、Start/Select、以及「模拟吹气（Blow）」快捷键。
    - 支持调整按键不透明度、开启/关闭触感反馈（轻震动）、手动显示/隐藏虚拟浮层。
 4. **物理手柄支持**：
-   - 基于 API 20 **Game Controller Kit C API** 支持主流蓝牙/USB 手柄即连即用。
+   - 实查确认 Game Controller Kit C API（`libohgame_controller.z.so`）为 `@since 21`；工程采用运行时 `dlopen`/`dlsym` 仅加载 `@since 21` 符号，支持主流蓝牙/USB 手柄即连即用，API 20 机型优雅降级不崩溃且 `libentry.so` 保持 100% API 20 动态依赖兼容。
    - 检测到手柄连接并有输入时，自动隐藏虚拟手柄浮层（支持在菜单手动重新打开）；提供基础键位映射界面。
 
 ### FR-05 游戏内悬浮菜单与即时存档
@@ -246,7 +247,7 @@ azahar-ohos/
 | **稳定性与内存** | 模拟核心运行于独立线程，UI 保持响应；连续运行、横竖屏旋转、切前后台、重复进出游戏 10 次以上无内存泄漏式闪退或句柄泄漏。 |
 | **热管理与功耗** | FastInterp 较 JIT CPU 负载更高，默认采用 `1x` 分辨率并开启帧率限制，减少无意义的空转耗电与过热降频。 |
 | **视觉与交互体验** | 完整适配浅色/深色模式、字体缩放安全布局与安全区避让；页面层级与间距符合 HarmonyOS-Design。 |
-| **权限与安全** | `module.json5` **有且仅声明** API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（无运行时弹窗，仅用于持久化用户主动选取的 ROM URI）；严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 或任何存储/媒体危险权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
+| **权限与安全** | `module.json5` **有且仅声明 2 项**系统静默普通权限（`system_grant`，无运行时弹窗）：`ohos.permission.FILE_ACCESS_PERSIST`（持久化用户主动选取的 ROM URI）与 `ohos.permission.VIBRATE`（`FR-04` 虚拟手柄触感反馈）；严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
 | **开源与商店合规** | 严格遵循 GPLv3+ 义务（公开发布包时同步提供对应衍生源码获取方式）；应用内零商业 ROM/BIOS/密钥；上架截图与演示素材仅使用开源自制程序（Homebrew）。 |
 
 ---
@@ -299,7 +300,7 @@ azahar-ohos/
 - **核心目标**：
   1. 参照 Azahar Android 架构与 `HarmonyOS-Design` 完成竖屏/横屏双屏布局与安全区避让。
   2. 完成下屏触控坐标精准映射与虚拟手柄浮层（含「模拟吹气」快捷键、透明度调节、震动反馈、隐藏开关）。
-  3. 接入 API 20 Game Controller Kit C API 物理手柄与自动隐藏虚拟按键逻辑。
+  3. 通过运行时 `dlopen`/`dlsym` 接入 Game Controller Kit C API（`@since 21`，API 20 优雅降级）物理手柄与自动隐藏虚拟按键逻辑。
   4. 完成游戏内悬浮菜单、侧滑返回防误触确认与 3~5 槽位即时存档。
 - **建议原子 Commit 拆分**：`feat(input)`（触摸映射与虚拟按键）→ `feat(input)`（Game Controller Kit）→ `feat(ui)`（双屏布局与安全区）→ `feat(save)`（即时存档槽位）→ `feat(ui)`（游戏内悬浮菜单）。
 - **验收标准**：
@@ -320,7 +321,7 @@ azahar-ohos/
 
 ## 10. 上架前断网回归清单（AGC 单机 APP 自检）
 
-- [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `requestPermissions` **有且仅有 1 项** `ohos.permission.FILE_ACCESS_PERSIST`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION` 或任何存储/媒体危险权限。
+- [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `requestPermissions` **有且仅有 2 项** `ohos.permission.FILE_ACCESS_PERSIST` 与 `ohos.permission.VIBRATE`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限。
 - [ ] **飞行模式冷启动**：清空应用数据后开启**飞行模式**启动，验证隐私弹窗正文（`rawfile/privacy.html`）完整可读、点击「退出应用」正常退出、点击「同意」正常进入主界面。
 - [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、设置重启保留及存档导出。
 - [ ] **文件与异常健壮性**：验证导入损坏文件、取消文件选择器、原 ROM 文件被移走后再点击启动等边界场景，均给出友好提示且不崩溃。
