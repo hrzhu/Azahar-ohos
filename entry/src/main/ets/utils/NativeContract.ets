@@ -121,6 +121,154 @@ export function getLayoutModeLabel(mode: number): string {
   }
 }
 
+export const ALL_3DS_BUTTONS: number[] = [
+  Button3DSValue.A,
+  Button3DSValue.B,
+  Button3DSValue.X,
+  Button3DSValue.Y,
+  Button3DSValue.UP,
+  Button3DSValue.DOWN,
+  Button3DSValue.LEFT,
+  Button3DSValue.RIGHT,
+  Button3DSValue.L,
+  Button3DSValue.R,
+  Button3DSValue.ZL,
+  Button3DSValue.ZR,
+  Button3DSValue.START,
+  Button3DSValue.SELECT,
+  Button3DSValue.HOME,
+];
+
+export const COMMON_GAMEPAD_KEY_CODES: number[] = [
+  GamepadKeyCodeValue.BUTTON_A,
+  GamepadKeyCodeValue.BUTTON_B,
+  GamepadKeyCodeValue.BUTTON_X,
+  GamepadKeyCodeValue.BUTTON_Y,
+  GamepadKeyCodeValue.DPAD_UP,
+  GamepadKeyCodeValue.DPAD_DOWN,
+  GamepadKeyCodeValue.DPAD_LEFT,
+  GamepadKeyCodeValue.DPAD_RIGHT,
+  GamepadKeyCodeValue.BUTTON_L1,
+  GamepadKeyCodeValue.BUTTON_R1,
+  GamepadKeyCodeValue.BUTTON_L2,
+  GamepadKeyCodeValue.BUTTON_R2,
+  GamepadKeyCodeValue.BUTTON_START,
+  GamepadKeyCodeValue.BUTTON_SELECT,
+  GamepadKeyCodeValue.BUTTON_MODE,
+  GamepadKeyCodeValue.BUTTON_C,
+  GamepadKeyCodeValue.BUTTON_THUMBL,
+  GamepadKeyCodeValue.BUTTON_THUMBR,
+];
+
+export function isGamepadKeyCode(keyCode: number): boolean {
+  return (keyCode >= GamepadKeyCodeValue.DPAD_UP && keyCode <= 2016) ||
+    (keyCode >= 2300 && keyCode <= 2325);
+}
+
+export function getButton3DSLabel(button: number): string {
+  switch (button) {
+    case Button3DSValue.A:
+      return 'A';
+    case Button3DSValue.B:
+      return 'B';
+    case Button3DSValue.X:
+      return 'X';
+    case Button3DSValue.Y:
+      return 'Y';
+    case Button3DSValue.UP:
+      return '十字键 上';
+    case Button3DSValue.DOWN:
+      return '十字键 下';
+    case Button3DSValue.LEFT:
+      return '十字键 左';
+    case Button3DSValue.RIGHT:
+      return '十字键 右';
+    case Button3DSValue.L:
+      return 'L 肩键';
+    case Button3DSValue.R:
+      return 'R 肩键';
+    case Button3DSValue.ZL:
+      return 'ZL 扳机';
+    case Button3DSValue.ZR:
+      return 'ZR 扳机';
+    case Button3DSValue.START:
+      return 'Start';
+    case Button3DSValue.SELECT:
+      return 'Select';
+    case Button3DSValue.HOME:
+      return 'Home';
+    default:
+      return `按键 #${button}`;
+  }
+}
+
+export function getGamepadKeyLabel(keyCode: number): string {
+  switch (keyCode) {
+    case GamepadKeyCodeValue.DPAD_UP:
+      return 'D-Pad ↑';
+    case GamepadKeyCodeValue.DPAD_DOWN:
+      return 'D-Pad ↓';
+    case GamepadKeyCodeValue.DPAD_LEFT:
+      return 'D-Pad ←';
+    case GamepadKeyCodeValue.DPAD_RIGHT:
+      return 'D-Pad →';
+    case GamepadKeyCodeValue.BUTTON_A:
+      return 'A / ✕';
+    case GamepadKeyCodeValue.BUTTON_B:
+      return 'B / ○';
+    case GamepadKeyCodeValue.BUTTON_C:
+      return 'C 键';
+    case GamepadKeyCodeValue.BUTTON_X:
+      return 'X / □';
+    case GamepadKeyCodeValue.BUTTON_Y:
+      return 'Y / △';
+    case GamepadKeyCodeValue.BUTTON_L1:
+      return 'L1 / LB';
+    case GamepadKeyCodeValue.BUTTON_R1:
+      return 'R1 / RB';
+    case GamepadKeyCodeValue.BUTTON_L2:
+      return 'L2 / LT';
+    case GamepadKeyCodeValue.BUTTON_R2:
+      return 'R2 / RT';
+    case GamepadKeyCodeValue.BUTTON_SELECT:
+      return 'Select / View';
+    case GamepadKeyCodeValue.BUTTON_START:
+      return 'Start / Menu';
+    case GamepadKeyCodeValue.BUTTON_MODE:
+      return 'Home / Mode';
+    case GamepadKeyCodeValue.BUTTON_THUMBL:
+      return 'L3 (左摇杆按下)';
+    case GamepadKeyCodeValue.BUTTON_THUMBR:
+      return 'R3 (右摇杆按下)';
+    default:
+      return `键码 ${keyCode}`;
+  }
+}
+
+export function getSaveStateErrorMessage(code: number, rawMessage?: string): string {
+  const detail: string = rawMessage !== undefined ? rawMessage.trim() : '';
+  switch (code) {
+    case SaveStateErrorCodeValue.SUCCESS:
+      return detail.length > 0 ? detail : '操作成功';
+    case SaveStateErrorCodeValue.INVALID_SLOT:
+      return '存档槽位无效（仅支持 1 ~ 5 号槽位）';
+    case SaveStateErrorCodeValue.NOT_RUNNING:
+      return '当前没有进行中的游戏会话，无法存取即时存档';
+    case SaveStateErrorCodeValue.SLOT_NOT_FOUND:
+      return '该槽位暂无即时存档';
+    case SaveStateErrorCodeValue.BUILD_MISMATCH:
+      return '该即时存档来自不兼容的核心版本，无法读取';
+    case SaveStateErrorCodeValue.ASYNC_PENDING_TIMEOUT:
+      return '核心正忙，即时存档超时，请稍后重试';
+    case SaveStateErrorCodeValue.BUSY:
+      return '已有即时存档任务正在执行，请稍候';
+    case SaveStateErrorCodeValue.IO_ERROR:
+      return detail.length > 0 ? detail : '读写即时存档文件失败';
+    default:
+      return detail.length > 0 ? detail : '即时存档操作失败，请重试';
+  }
+}
+
 export function isUriAccessErrorCode(code: number): boolean {
   return code === LaunchErrorCodeValue.INVALID_FD || code === LaunchErrorCodeValue.FILE_NOT_FOUND;
 }

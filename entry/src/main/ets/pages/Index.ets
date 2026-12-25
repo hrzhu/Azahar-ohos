@@ -512,10 +512,11 @@ struct Index {
         Text(entry.title)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
+          .lineHeight(21)
           .fontColor(entry.uriInvalid
             ? $r('app.color.azahar_text_secondary')
             : $r('app.color.azahar_text_primary'))
-          .maxLines(1)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
@@ -625,8 +626,9 @@ struct Index {
                 Text(item.title)
                   .fontSize(15)
                   .fontWeight(FontWeight.Medium)
+                  .lineHeight(20)
                   .fontColor($r('app.color.azahar_text_primary'))
-                  .maxLines(1)
+                  .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 Text(`${item.fileName} · ${formatFileSize(item.fileSize)}`)
                   .fontSize(12)
