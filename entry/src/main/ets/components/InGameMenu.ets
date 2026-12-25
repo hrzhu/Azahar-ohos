@@ -11,6 +11,7 @@ import {
   GraphicsBackendValue,
   ScreenLayoutModeValue,
   getBackendShortLabel,
+  isAsyncShaderEffective,
   getButton3DSLabel,
   getGamepadKeyLabel
 } from '../utils/NativeContract';
@@ -49,6 +50,7 @@ export struct InGameMenu {
   @Prop hapticFeedbackEnabled: boolean = true;
   @Prop autoHidePadOnGamepad: boolean = true;
   @Prop showFpsOverlay: boolean = true;
+  @Prop asyncShaderCompilation: boolean = false;
   @Prop topAvoidVp: number = 12;
   @Prop bottomAvoidVp: number = 8;
   @Prop rightAvoidVp: number = 12;
@@ -78,6 +80,7 @@ export struct InGameMenu {
   onToggleHaptic: (enabled: boolean) => void = () => {};
   onToggleAutoHideGamepad: (enabled: boolean) => void = () => {};
   onToggleShowFps: (show: boolean) => void = () => {};
+  onToggleAsyncShader: (enabled: boolean) => void = () => {};
   onOpenGamepadMapping: () => void = () => {};
   onCloseGamepadMapping: () => void = () => {};
   onStartCaptureButton: (button3ds: number) => void = () => {};
@@ -561,6 +564,19 @@ export struct InGameMenu {
                 this.showFpsOverlay,
                 (checked: boolean) => {
                   this.onToggleShowFps(checked);
+                }
+              )
+
+              Divider().color($r('app.color.azahar_divider'))
+
+              this.toggleRowBuilder(
+                '异步着色器编译',
+                isAsyncShaderEffective(this.activeBackend)
+                  ? '减少新特效首次加载卡顿，首次触发时可能有极短暂画面闪烁；重启游戏后生效'
+                  : '仅对 Vulkan 生效，当前 OpenGL ES 后端下不启用；重启游戏后生效',
+                this.asyncShaderCompilation,
+                (checked: boolean) => {
+                  this.onToggleAsyncShader(checked);
                 }
               )
             }

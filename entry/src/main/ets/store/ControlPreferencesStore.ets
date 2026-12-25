@@ -30,6 +30,8 @@ export interface ControlPreferences {
   hapticFeedbackEnabled: boolean;
   autoHidePadOnGamepad: boolean;
   showFpsOverlay: boolean;
+  // Vulkan-only, applied by C++ at next Start/Restart. Default OFF (v1.0.8) for on-device A/B checks.
+  asyncShaderCompilation: boolean;
   hasCustomGamepadMapping: boolean;
   gamepadBindings: SavedGamepadBinding[];
 }
@@ -64,6 +66,7 @@ function createDefaultPreferences(): ControlPreferences {
     hapticFeedbackEnabled: true,
     autoHidePadOnGamepad: true,
     showFpsOverlay: true,
+    asyncShaderCompilation: false,
     hasCustomGamepadMapping: false,
     gamepadBindings: [],
   };
@@ -105,6 +108,7 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
     hapticFeedbackEnabled: raw.hapticFeedbackEnabled !== false,
     autoHidePadOnGamepad: raw.autoHidePadOnGamepad !== false,
     showFpsOverlay: raw.showFpsOverlay !== false,
+    asyncShaderCompilation: raw.asyncShaderCompilation === true,
     hasCustomGamepadMapping: raw.hasCustomGamepadMapping === true,
     gamepadBindings: bindings,
   };
@@ -161,6 +165,7 @@ export class ControlPreferencesStore {
       hapticFeedbackEnabled: this.config.hapticFeedbackEnabled,
       autoHidePadOnGamepad: this.config.autoHidePadOnGamepad,
       showFpsOverlay: this.config.showFpsOverlay,
+      asyncShaderCompilation: this.config.asyncShaderCompilation,
       hasCustomGamepadMapping: this.config.hasCustomGamepadMapping,
       gamepadBindings: cloneBindings(this.config.gamepadBindings),
     };
@@ -218,6 +223,26 @@ export class ControlPreferencesStore {
     this.config.showFpsOverlay = show;
     await this.persist();
     return this.getSnapshot();
+  }
+
+  async setAsyncShaderCompilation(enabled: boolean): Promise<ControlPreferences> {
+    this.config.asyncShaderCompilation = enabled;
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  /**
+   * Replays the persisted async shader compilation preference to C++. Must run before the
+   * emulation session starts, since upstream RasterizerVulkan reads it only at init.
+   */
+  replayAsyncShaderToNative(): void {
+    try {
+      azaharNapi.setAsyncShaderCompilation(this.config.asyncShaderCompilation);
+      hilog.info(DOMAIN, TAG, 'Replayed asyncShaderCompilation=%{public}s to native',
+        String(this.config.asyncShaderCompilation));
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'Failed to replay async shader preference: %{public}s', JSON.stringify(err));
+    }
   }
 
   async saveGamepadBindings(bindings: GamepadButtonBinding[]): Promise<ControlPreferences> {

@@ -33,6 +33,7 @@ import {
   getLaunchErrorTitle,
   getSaveStateErrorMessage,
   isGamepadKeyCode,
+  isAsyncShaderEffective,
   isUriAccessErrorCode
 } from '../utils/NativeContract';
 import { openRomReadOnlyFd, OpenRomFdResult } from '../utils/RomManager';
@@ -127,6 +128,7 @@ struct EmulationPage {
   @State hapticFeedbackEnabled: boolean = true;
   @State autoHidePadOnGamepad: boolean = true;
   @State showFpsOverlay: boolean = true;
+  @State asyncShaderCompilation: boolean = false;
 
   // In-game menu, save states & gamepad mapping state
   @State menuVisible: boolean = false;
@@ -166,6 +168,7 @@ struct EmulationPage {
 
   private readonly libraryStore: GameLibraryStore = GameLibraryStore.getInstance();
   private readonly controlStore: ControlPreferencesStore = ControlPreferencesStore.getInstance();
+  private prefsReady: Promise<void> | null = null;
 
   private vulkanCtrl: EmulationSurfaceController = new EmulationSurfaceController(
     'Vulkan',
@@ -207,7 +210,7 @@ struct EmulationPage {
       hilog.warn(DOMAIN, TAG, 'Init backend/audio state failed: %{public}s', JSON.stringify(err));
     }
 
-    this.loadControlPreferences();
+    this.prefsReady = this.loadControlPreferences();
     this.enterImmersiveAndRotationMode();
     this.startStatsPolling();
   }
@@ -287,7 +290,10 @@ struct EmulationPage {
     this.hapticFeedbackEnabled = prefs.hapticFeedbackEnabled;
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
     this.showFpsOverlay = prefs.showFpsOverlay;
+    this.asyncShaderCompilation = prefs.asyncShaderCompilation;
 
+    // Replay before the first Start: C++ latches it into Settings in ApplyCoreSettings().
+    this.controlStore.replayAsyncShaderToNative();
     this.controlStore.replayGamepadMappingToNative();
     this.applyScreenLayoutToNative();
   }
@@ -738,6 +744,15 @@ struct EmulationPage {
       return;
     }
 
+    // Ensure persisted core preferences (async shaders) reach C++ before the session starts.
+    if (this.prefsReady !== null) {
+      try {
+        await this.prefsReady;
+      } catch {
+        // Fall back to native defaults if preferences failed to load
+      }
+    }
+
     let launchRes: LaunchResult;
     if (this.isSandbox) {
       launchRes = azaharNapi.startEmulationPath(this.romUri);
@@ -1096,6 +1111,25 @@ struct EmulationPage {
     this.controlStore.setShowFpsOverlay(show).catch(() => {});
   }
 
+  /**
+   * Upstream RasterizerVulkan latches async_shader_compilation at init, so the toggle is
+   * persisted + forwarded to C++ now and takes effect on the next restart/launch.
+   */
+  private handleSetAsyncShader(enabled: boolean): void {
+    this.asyncShaderCompilation = enabled;
+    try {
+      azaharNapi.setAsyncShaderCompilation(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setAsyncShaderCompilation failed: %{public}s', JSON.stringify(err));
+    }
+    this.controlStore.setAsyncShaderCompilation(enabled).catch(() => {});
+    if (!isAsyncShaderEffective(this.activeBackend)) {
+      this.showToast('已保存，仅对 Vulkan 后端生效');
+    } else {
+      this.showToast('已保存，重启游戏后生效');
+    }
+  }
+
   private assignGamepadKeyBinding(keyCode: number, button3ds: number): void {
     try {
       const ok: boolean = azaharNapi.setGamepadButtonMapping(keyCode, button3ds);
@@ -1369,6 +1403,7 @@ struct EmulationPage {
           hapticFeedbackEnabled: this.hapticFeedbackEnabled,
           autoHidePadOnGamepad: this.autoHidePadOnGamepad,
           showFpsOverlay: this.showFpsOverlay,
+          asyncShaderCompilation: this.asyncShaderCompilation,
           topAvoidVp: this.topAvoidVp,
           bottomAvoidVp: this.bottomAvoidVp,
           rightAvoidVp: this.rightAvoidVp,
@@ -1424,6 +1459,9 @@ struct EmulationPage {
           },
           onToggleAutoHideGamepad: (enabled: boolean) => {
             this.handleSetAutoHideOnGamepad(enabled);
+          },
+          onToggleAsyncShader: (enabled: boolean) => {
+            this.handleSetAsyncShader(enabled);
           },
           onToggleShowFps: (show: boolean) => {
             this.handleSetShowFpsOverlay(show);
