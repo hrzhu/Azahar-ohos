@@ -30,16 +30,149 @@ export const enum LaunchErrorCode {
   InternalError = 10,
 }
 
+/**
+ * Canonical 3DS button identifiers (`setButtonState`, `setGamepadButtonMapping`).
+ */
+export const enum Button3DS {
+  A = 0,
+  B = 1,
+  X = 2,
+  Y = 3,
+  Up = 4,
+  Down = 5,
+  Left = 6,
+  Right = 7,
+  L = 8,
+  R = 9,
+  ZL = 10,
+  ZR = 11,
+  Start = 12,
+  Select = 13,
+  Home = 14,
+}
+
+/**
+ * Canonical 3DS analog stick identifiers (`setAnalogState`).
+ */
+export const enum Analog3DS {
+  CirclePad = 0,
+  CStick = 1,
+}
+
+/**
+ * Dual-screen mobile layout presets (`setScreenLayout`, `ScreenLayoutMetrics.layoutMode` / `effectiveMode`).
+ */
+export const enum ScreenLayoutMode {
+  Auto = 0,
+  PortraitStacked = 1,
+  LandscapeSideBySide = 2,
+  LandscapeSingleScreen = 3,
+}
+
+/**
+ * Standard HarmonyOS physical gamepad key codes (`setGamepadButtonMapping`, `getGamepadButtonMapping`).
+ */
+export const enum GamepadKeyCode {
+  DpadUp = 2012,
+  DpadDown = 2013,
+  DpadLeft = 2014,
+  DpadRight = 2015,
+  ButtonA = 2301,
+  ButtonB = 2302,
+  ButtonC = 2303,
+  ButtonX = 2304,
+  ButtonY = 2305,
+  ButtonL1 = 2307,
+  ButtonR1 = 2308,
+  ButtonL2 = 2309,
+  ButtonR2 = 2310,
+  ButtonSelect = 2311,
+  ButtonStart = 2312,
+  ButtonMode = 2313,
+  ButtonThumbL = 2314,
+  ButtonThumbR = 2315,
+}
+
+/**
+ * Structured Save State error codes (`SaveStateResult.code`).
+ */
+export const enum SaveStateErrorCode {
+  Success = 0,
+  InvalidSlot = 1,
+  NotRunning = 2,
+  SlotNotFound = 3,
+  BuildMismatch = 4,
+  AsyncPendingTimeout = 5,
+  Busy = 6,
+  IoError = 7,
+  InternalError = 8,
+}
+
 export interface SaveDirectories {
   userDir: string;
   sdmcDir: string;
   nandDir: string;
+  statesDir: string;
 }
 
 export interface LaunchResult {
   ok: boolean;
   code: number;
   message: string;
+}
+
+export interface SafeAreaInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export interface ScreenRectMetrics {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+export interface ScreenLayoutMetrics {
+  surfaceWidth: number;
+  surfaceHeight: number;
+  layoutMode: number;
+  effectiveMode: number;
+  swapScreen: boolean;
+  safeArea: SafeAreaInsets;
+  topScreen: ScreenRectMetrics;
+  bottomScreen: ScreenRectMetrics;
+}
+
+export interface GamepadStatus {
+  /** True when Game Controller Kit (libohgame_controller.z.so, API 21+) loaded at runtime */
+  available: boolean;
+  connectedCount: number;
+  activeDeviceName: string;
+  /** Unix epoch timestamp (ms) of the last physical gamepad button or non-deadzone axis input */
+  lastInputTimestampMs: number;
+}
+
+export interface GamepadButtonBinding {
+  keyCode: number;
+  button: number;
+}
+
+export interface SaveStateResult {
+  ok: boolean;
+  code: number;
+  message: string;
+}
+
+export interface SaveStateSlotInfo {
+  slot: number;
+  exists: boolean;
+  timestampMs: number;
+  /** 'empty' | 'ok' | 'outdated' */
+  status: string;
 }
 
 export interface RomMetadata {
@@ -73,6 +206,9 @@ export interface RuntimeStats {
   statusText: string;
   lastErrorCode: number;
   lastError: string;
+  gamepadConnectedCount: number;
+  activeGamepadName: string;
+  lastGamepadInputMs: number;
 }
 
 export const add: (a: number, b: number) => number;
@@ -101,6 +237,40 @@ export const setAudioMuted: (muted: boolean) => void;
 export const isAudioMuted: () => boolean;
 export const setAudioPaused: (paused: boolean) => void;
 export const isAudioPaused: () => boolean;
+
+export const setButtonState: (button: number, pressed: boolean) => void;
+export const setAnalogState: (analog: number, x: number, y: number) => void;
+export const setMicBlowing: (active: boolean) => void;
+export const resetAllInputs: () => void;
+export const touchDown: (x: number, y: number) => boolean;
+export const touchMove: (x: number, y: number) => boolean;
+export const touchUp: () => void;
+
+export const setScreenLayout: (
+  mode: number,
+  swapScreen: boolean,
+  safeTop?: number,
+  safeBottom?: number,
+  safeLeft?: number,
+  safeRight?: number
+) => ScreenLayoutMetrics;
+export const setSafeAreaInsets: (
+  top: number,
+  bottom: number,
+  left: number,
+  right: number
+) => ScreenLayoutMetrics;
+export const getScreenLayoutMetrics: () => ScreenLayoutMetrics;
+
+export const getGamepadStatus: () => GamepadStatus;
+export const setGamepadButtonMapping: (physicalKeyCode: number, button: number) => boolean;
+export const getGamepadButtonMapping: () => GamepadButtonBinding[];
+export const resetGamepadMapping: () => void;
+
+export const saveState: (slot: number) => SaveStateResult;
+export const loadState: (slot: number) => SaveStateResult;
+export const deleteSaveState: (slot: number) => boolean;
+export const listSaveStates: () => SaveStateSlotInfo[];
 
 export const parseRomMetadata: (fd: number, fileName: string) => RomMetadata;
 export const getRuntimeStats: () => RuntimeStats;

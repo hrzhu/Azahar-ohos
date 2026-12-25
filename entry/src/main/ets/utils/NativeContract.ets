@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * ArkTS-safe numeric constant mirrors of `EmulationState` and `LaunchErrorCode`
- * declared as `export const enum` in `entry/src/main/cpp/types/libentry/Index.d.ts`.
+ * ArkTS-safe numeric constant mirrors of `export const enum` declarations in
+ * `entry/src/main/cpp/types/libentry/Index.d.ts`.
  * Avoids strict-mode ArkTS compile issues without altering C++ ABI/contracts.
  */
 export class EmulationStateValue {
@@ -32,12 +32,93 @@ export class LaunchErrorCodeValue {
   static readonly INTERNAL_ERROR: number = 10;
 }
 
+export class Button3DSValue {
+  static readonly A: number = 0;
+  static readonly B: number = 1;
+  static readonly X: number = 2;
+  static readonly Y: number = 3;
+  static readonly UP: number = 4;
+  static readonly DOWN: number = 5;
+  static readonly LEFT: number = 6;
+  static readonly RIGHT: number = 7;
+  static readonly L: number = 8;
+  static readonly R: number = 9;
+  static readonly ZL: number = 10;
+  static readonly ZR: number = 11;
+  static readonly START: number = 12;
+  static readonly SELECT: number = 13;
+  static readonly HOME: number = 14;
+}
+
+export class Analog3DSValue {
+  static readonly CIRCLE_PAD: number = 0;
+  static readonly C_STICK: number = 1;
+}
+
+export class ScreenLayoutModeValue {
+  static readonly AUTO: number = 0;
+  static readonly PORTRAIT_STACKED: number = 1;
+  static readonly LANDSCAPE_SIDE_BY_SIDE: number = 2;
+  static readonly LANDSCAPE_SINGLE_SCREEN: number = 3;
+}
+
+export class GamepadKeyCodeValue {
+  static readonly DPAD_UP: number = 2012;
+  static readonly DPAD_DOWN: number = 2013;
+  static readonly DPAD_LEFT: number = 2014;
+  static readonly DPAD_RIGHT: number = 2015;
+  static readonly BUTTON_A: number = 2301;
+  static readonly BUTTON_B: number = 2302;
+  static readonly BUTTON_C: number = 2303;
+  static readonly BUTTON_X: number = 2304;
+  static readonly BUTTON_Y: number = 2305;
+  static readonly BUTTON_L1: number = 2307;
+  static readonly BUTTON_R1: number = 2308;
+  static readonly BUTTON_L2: number = 2309;
+  static readonly BUTTON_R2: number = 2310;
+  static readonly BUTTON_SELECT: number = 2311;
+  static readonly BUTTON_START: number = 2312;
+  static readonly BUTTON_MODE: number = 2313;
+  static readonly BUTTON_THUMBL: number = 2314;
+  static readonly BUTTON_THUMBR: number = 2315;
+}
+
+export class SaveStateErrorCodeValue {
+  static readonly SUCCESS: number = 0;
+  static readonly INVALID_SLOT: number = 1;
+  static readonly NOT_RUNNING: number = 2;
+  static readonly SLOT_NOT_FOUND: number = 3;
+  static readonly BUILD_MISMATCH: number = 4;
+  static readonly ASYNC_PENDING_TIMEOUT: number = 5;
+  static readonly BUSY: number = 6;
+  static readonly IO_ERROR: number = 7;
+  static readonly INTERNAL_ERROR: number = 8;
+}
+
+export class SaveStateSlotRange {
+  static readonly MIN: number = 1;
+  static readonly MAX: number = 5;
+}
+
 export function getBackendLabel(backend: number): string {
   return backend === GraphicsBackendValue.GLES ? 'OpenGL ES 3.2' : 'Vulkan';
 }
 
 export function getBackendShortLabel(backend: number): string {
   return backend === GraphicsBackendValue.GLES ? 'GLES 3.2' : 'Vulkan';
+}
+
+export function getLayoutModeLabel(mode: number): string {
+  switch (mode) {
+    case ScreenLayoutModeValue.PORTRAIT_STACKED:
+      return '竖屏上下排列';
+    case ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE:
+      return '横屏左右并排';
+    case ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN:
+      return '横屏单屏聚焦';
+    default:
+      return '自动适配';
+  }
 }
 
 export function isUriAccessErrorCode(code: number): boolean {

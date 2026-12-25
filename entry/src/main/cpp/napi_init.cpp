@@ -78,6 +78,58 @@ napi_value MakeLaunchResult(napi_env env, const AzaharOhos::LaunchResult& res) {
     return obj;
 }
 
+napi_value MakeSaveStateResult(napi_env env, const AzaharOhos::SaveStateResult& res) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, res.ok));
+    napi_set_named_property(env, obj, "code", MakeInt32(env, static_cast<int32_t>(res.code)));
+    napi_set_named_property(env, obj, "message", MakeString(env, res.message));
+    return obj;
+}
+
+napi_value MakeScreenRect(napi_env env, const AzaharOhos::ScreenRectMetrics& rect) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "left", MakeInt32(env, rect.left));
+    napi_set_named_property(env, obj, "top", MakeInt32(env, rect.top));
+    napi_set_named_property(env, obj, "width", MakeInt32(env, rect.width));
+    napi_set_named_property(env, obj, "height", MakeInt32(env, rect.height));
+    napi_set_named_property(env, obj, "visible", MakeBool(env, rect.visible));
+    return obj;
+}
+
+napi_value MakeSafeArea(napi_env env, const AzaharOhos::SafeAreaInsets& insets) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "top", MakeInt32(env, insets.top));
+    napi_set_named_property(env, obj, "bottom", MakeInt32(env, insets.bottom));
+    napi_set_named_property(env, obj, "left", MakeInt32(env, insets.left));
+    napi_set_named_property(env, obj, "right", MakeInt32(env, insets.right));
+    return obj;
+}
+
+napi_value MakeScreenLayoutMetrics(napi_env env, const AzaharOhos::ScreenLayoutMetrics& m) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "surfaceWidth", MakeInt32(env, m.surface_width));
+    napi_set_named_property(env, obj, "surfaceHeight", MakeInt32(env, m.surface_height));
+    napi_set_named_property(env, obj, "layoutMode", MakeInt32(env, m.layout_mode));
+    napi_set_named_property(env, obj, "effectiveMode", MakeInt32(env, m.effective_mode));
+    napi_set_named_property(env, obj, "swapScreen", MakeBool(env, m.swap_screen));
+    napi_set_named_property(env, obj, "safeArea", MakeSafeArea(env, m.safe_area));
+    napi_set_named_property(env, obj, "topScreen", MakeScreenRect(env, m.top_screen));
+    napi_set_named_property(env, obj, "bottomScreen", MakeScreenRect(env, m.bottom_screen));
+    return obj;
+}
+
 // Legacy template smoke helper kept for backward compatibility with default unit tests
 napi_value Add(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -138,6 +190,7 @@ napi_value GetSaveDirectories(napi_env env, napi_callback_info /*info*/) {
     napi_set_named_property(env, obj, "userDir", MakeString(env, dirs.user_dir));
     napi_set_named_property(env, obj, "sdmcDir", MakeString(env, dirs.sdmc_dir));
     napi_set_named_property(env, obj, "nandDir", MakeString(env, dirs.nand_dir));
+    napi_set_named_property(env, obj, "statesDir", MakeString(env, dirs.states_dir));
     return obj;
 }
 
@@ -365,6 +418,340 @@ napi_value IsAudioPaused(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsAudioPaused());
 }
 
+// ============================================================================
+// Phase 3A: Virtual Input, Blow Mic, Bottom-Screen Touch & Dual-Screen Layout
+// ============================================================================
+
+// setButtonState(button: number, pressed: boolean): void
+napi_value SetButtonState(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "setButtonState requires (button, pressed)");
+        return nullptr;
+    }
+    int32_t btn = -1;
+    bool pressed = false;
+    if (napi_get_value_int32(env, argv[0], &btn) != napi_ok ||
+        napi_get_value_bool(env, argv[1], &pressed) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setButtonState expects (number, boolean)");
+        return nullptr;
+    }
+    if (AzaharOhos::IsValidButton3DS(btn)) {
+        AzaharOhos::CoreRunner::GetInstance().SetVirtualButton(
+            static_cast<AzaharOhos::Button3DS>(btn), pressed);
+    }
+    return MakeUndefined(env);
+}
+
+// setAnalogState(analog: number, x: number, y: number): void
+napi_value SetAnalogState(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 3) {
+        napi_throw_type_error(env, nullptr, "setAnalogState requires (analog, x, y)");
+        return nullptr;
+    }
+    int32_t analog = -1;
+    double x = 0.0;
+    double y = 0.0;
+    if (napi_get_value_int32(env, argv[0], &analog) != napi_ok ||
+        napi_get_value_double(env, argv[1], &x) != napi_ok ||
+        napi_get_value_double(env, argv[2], &y) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setAnalogState expects (number, number, number)");
+        return nullptr;
+    }
+    if (AzaharOhos::IsValidAnalog3DS(analog)) {
+        AzaharOhos::CoreRunner::GetInstance().SetVirtualAnalog(
+            static_cast<AzaharOhos::Analog3DS>(analog), static_cast<float>(x),
+            static_cast<float>(y));
+    }
+    return MakeUndefined(env);
+}
+
+// setMicBlowing(active: boolean): void
+napi_value SetMicBlowing(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setMicBlowing requires boolean active");
+        return nullptr;
+    }
+    bool active = false;
+    if (napi_get_value_bool(env, argv[0], &active) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "active must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetMicBlowing(active);
+    return MakeUndefined(env);
+}
+
+// resetAllInputs(): void
+napi_value ResetAllInputs(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().ResetAllInputs();
+    return MakeUndefined(env);
+}
+
+// touchDown(x: number, y: number): boolean
+napi_value TouchDown(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "touchDown requires (x, y)");
+        return nullptr;
+    }
+    double x = 0.0;
+    double y = 0.0;
+    if (napi_get_value_double(env, argv[0], &x) != napi_ok ||
+        napi_get_value_double(env, argv[1], &y) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "touchDown expects (number, number)");
+        return nullptr;
+    }
+    const bool hit = AzaharOhos::CoreRunner::GetInstance().TouchDown(static_cast<float>(x),
+                                                                     static_cast<float>(y));
+    return MakeBool(env, hit);
+}
+
+// touchMove(x: number, y: number): boolean
+napi_value TouchMove(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "touchMove requires (x, y)");
+        return nullptr;
+    }
+    double x = 0.0;
+    double y = 0.0;
+    if (napi_get_value_double(env, argv[0], &x) != napi_ok ||
+        napi_get_value_double(env, argv[1], &y) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "touchMove expects (number, number)");
+        return nullptr;
+    }
+    const bool moved = AzaharOhos::CoreRunner::GetInstance().TouchMove(static_cast<float>(x),
+                                                                       static_cast<float>(y));
+    return MakeBool(env, moved);
+}
+
+// touchUp(): void
+napi_value TouchUp(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().TouchUp();
+    return MakeUndefined(env);
+}
+
+// setScreenLayout(mode: number, swapScreen: boolean,
+//                 safeTop?: number, safeBottom?: number, safeLeft?: number, safeRight?: number):
+//                 ScreenLayoutMetrics
+napi_value SetScreenLayout(napi_env env, napi_callback_info info) {
+    size_t argc = 6;
+    napi_value argv[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr, "setScreenLayout requires (mode, swapScreen, ...)");
+        return nullptr;
+    }
+    int32_t mode_raw = 0;
+    bool swap_screen = false;
+    if (napi_get_value_int32(env, argv[0], &mode_raw) != napi_ok ||
+        napi_get_value_bool(env, argv[1], &swap_screen) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setScreenLayout expects (number, boolean, ...)");
+        return nullptr;
+    }
+
+    auto current = AzaharOhos::CoreRunner::GetInstance().GetScreenLayoutMetrics();
+    AzaharOhos::SafeAreaInsets safe = current.safe_area;
+
+    auto try_read_int = [&](size_t idx, int32_t& dst) {
+        if (idx < argc && argv[idx] != nullptr) {
+            napi_valuetype t = napi_undefined;
+            if (napi_typeof(env, argv[idx], &t) == napi_ok && t == napi_number) {
+                int32_t val = 0;
+                if (napi_get_value_int32(env, argv[idx], &val) == napi_ok) {
+                    dst = val;
+                }
+            }
+        }
+    };
+    try_read_int(2, safe.top);
+    try_read_int(3, safe.bottom);
+    try_read_int(4, safe.left);
+    try_read_int(5, safe.right);
+
+    AzaharOhos::ScreenLayoutMode mode = AzaharOhos::ScreenLayoutMode::Auto;
+    if (mode_raw >= static_cast<int32_t>(AzaharOhos::ScreenLayoutMode::Auto) &&
+        mode_raw <= static_cast<int32_t>(AzaharOhos::ScreenLayoutMode::LandscapeSingleScreen)) {
+        mode = static_cast<AzaharOhos::ScreenLayoutMode>(mode_raw);
+    }
+
+    const auto metrics =
+        AzaharOhos::CoreRunner::GetInstance().SetScreenLayout(mode, swap_screen, safe);
+    return MakeScreenLayoutMetrics(env, metrics);
+}
+
+// setSafeAreaInsets(top: number, bottom: number, left: number, right: number): ScreenLayoutMetrics
+napi_value SetSafeAreaInsets(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr, nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 4) {
+        napi_throw_type_error(env, nullptr,
+                              "setSafeAreaInsets requires (top, bottom, left, right)");
+        return nullptr;
+    }
+    AzaharOhos::SafeAreaInsets safe{};
+    if (napi_get_value_int32(env, argv[0], &safe.top) != napi_ok ||
+        napi_get_value_int32(env, argv[1], &safe.bottom) != napi_ok ||
+        napi_get_value_int32(env, argv[2], &safe.left) != napi_ok ||
+        napi_get_value_int32(env, argv[3], &safe.right) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setSafeAreaInsets expects 4 numbers");
+        return nullptr;
+    }
+    const auto metrics = AzaharOhos::CoreRunner::GetInstance().SetSafeAreaInsets(safe);
+    return MakeScreenLayoutMetrics(env, metrics);
+}
+
+// getScreenLayoutMetrics(): ScreenLayoutMetrics
+napi_value GetScreenLayoutMetrics(napi_env env, napi_callback_info /*info*/) {
+    const auto metrics = AzaharOhos::CoreRunner::GetInstance().GetScreenLayoutMetrics();
+    return MakeScreenLayoutMetrics(env, metrics);
+}
+
+// ============================================================================
+// Phase 3A: Physical Gamepad (Game Controller Kit) & Key Mapping
+// ============================================================================
+
+// getGamepadStatus(): GamepadStatus
+napi_value GetGamepadStatus(napi_env env, napi_callback_info /*info*/) {
+    const auto status = AzaharOhos::CoreRunner::GetInstance().GetGamepadStatus();
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "available", MakeBool(env, status.available));
+    napi_set_named_property(env, obj, "connectedCount", MakeInt32(env, status.connected_count));
+    napi_set_named_property(env, obj, "activeDeviceName",
+                            MakeString(env, status.active_device_name));
+    napi_set_named_property(env, obj, "lastInputTimestampMs",
+                            MakeDouble(env, static_cast<double>(status.last_input_timestamp_ms)));
+    return obj;
+}
+
+// setGamepadButtonMapping(physicalKeyCode: number, button: number): boolean
+napi_value SetGamepadButtonMapping(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr,
+                              "setGamepadButtonMapping requires (physicalKeyCode, button)");
+        return nullptr;
+    }
+    int32_t key_code = 0;
+    int32_t button = -1;
+    if (napi_get_value_int32(env, argv[0], &key_code) != napi_ok ||
+        napi_get_value_int32(env, argv[1], &button) != napi_ok) {
+        napi_throw_type_error(env, nullptr,
+                              "setGamepadButtonMapping expects (number, number)");
+        return nullptr;
+    }
+    const bool ok =
+        AzaharOhos::CoreRunner::GetInstance().SetGamepadButtonMapping(key_code, button);
+    return MakeBool(env, ok);
+}
+
+// getGamepadButtonMapping(): GamepadButtonBinding[]
+napi_value GetGamepadButtonMapping(napi_env env, napi_callback_info /*info*/) {
+    const auto bindings = AzaharOhos::CoreRunner::GetInstance().GetGamepadButtonMapping();
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, bindings.size(), &arr) != napi_ok) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        napi_value item = nullptr;
+        if (napi_create_object(env, &item) == napi_ok) {
+            napi_set_named_property(env, item, "keyCode", MakeInt32(env, bindings[i].key_code));
+            napi_set_named_property(env, item, "button", MakeInt32(env, bindings[i].button));
+            napi_set_element(env, arr, static_cast<uint32_t>(i), item);
+        }
+    }
+    return arr;
+}
+
+// resetGamepadMapping(): void
+napi_value ResetGamepadMapping(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().ResetGamepadMapping();
+    return MakeUndefined(env);
+}
+
+// ============================================================================
+// Phase 3A: Save States (Slots 1 ~ 5)
+// ============================================================================
+
+// saveState(slot: number): SaveStateResult
+napi_value SaveState(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "saveState requires slot number (1~5)");
+        return nullptr;
+    }
+    int32_t slot = 0;
+    if (napi_get_value_int32(env, argv[0], &slot) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "slot must be a number");
+        return nullptr;
+    }
+    return MakeSaveStateResult(env, AzaharOhos::CoreRunner::GetInstance().SaveState(slot));
+}
+
+// loadState(slot: number): SaveStateResult
+napi_value LoadState(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "loadState requires slot number (1~5)");
+        return nullptr;
+    }
+    int32_t slot = 0;
+    if (napi_get_value_int32(env, argv[0], &slot) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "slot must be a number");
+        return nullptr;
+    }
+    return MakeSaveStateResult(env, AzaharOhos::CoreRunner::GetInstance().LoadState(slot));
+}
+
+// deleteSaveState(slot: number): boolean
+napi_value DeleteSaveState(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "deleteSaveState requires slot number (1~5)");
+        return nullptr;
+    }
+    int32_t slot = 0;
+    if (napi_get_value_int32(env, argv[0], &slot) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "slot must be a number");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().DeleteSaveState(slot));
+}
+
+// listSaveStates(): SaveStateSlotInfo[]
+napi_value ListSaveStates(napi_env env, napi_callback_info /*info*/) {
+    const auto slots = AzaharOhos::CoreRunner::GetInstance().ListSaveStates();
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, slots.size(), &arr) != napi_ok) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        napi_value item = nullptr;
+        if (napi_create_object(env, &item) == napi_ok) {
+            napi_set_named_property(env, item, "slot", MakeInt32(env, slots[i].slot));
+            napi_set_named_property(env, item, "exists", MakeBool(env, slots[i].exists));
+            napi_set_named_property(env, item, "timestampMs",
+                                    MakeDouble(env, static_cast<double>(slots[i].timestamp_ms)));
+            napi_set_named_property(env, item, "status", MakeString(env, slots[i].status));
+            napi_set_element(env, arr, static_cast<uint32_t>(i), item);
+        }
+    }
+    return arr;
+}
+
 // parseRomMetadata(fd: number, fileName: string): RomMetadata
 napi_value ParseRomMetadata(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -443,6 +830,12 @@ napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     napi_set_named_property(env, obj, "statusText", MakeString(env, stats.status_text));
     napi_set_named_property(env, obj, "lastErrorCode", MakeInt32(env, stats.last_error_code));
     napi_set_named_property(env, obj, "lastError", MakeString(env, stats.last_error));
+    napi_set_named_property(env, obj, "gamepadConnectedCount",
+                            MakeInt32(env, stats.gamepad_connected_count));
+    napi_set_named_property(env, obj, "activeGamepadName",
+                            MakeString(env, stats.active_gamepad_name));
+    napi_set_named_property(env, obj, "lastGamepadInputMs",
+                            MakeDouble(env, static_cast<double>(stats.last_gamepad_input_ms)));
     return obj;
 }
 
@@ -488,6 +881,36 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"isAudioPaused", nullptr, IsAudioPaused, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setButtonState", nullptr, SetButtonState, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setAnalogState", nullptr, SetAnalogState, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setMicBlowing", nullptr, SetMicBlowing, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resetAllInputs", nullptr, ResetAllInputs, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"touchDown", nullptr, TouchDown, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchMove", nullptr, TouchMove, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchUp", nullptr, TouchUp, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setScreenLayout", nullptr, SetScreenLayout, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setSafeAreaInsets", nullptr, SetSafeAreaInsets, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"getScreenLayoutMetrics", nullptr, GetScreenLayoutMetrics, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getGamepadStatus", nullptr, GetGamepadStatus, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setGamepadButtonMapping", nullptr, SetGamepadButtonMapping, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getGamepadButtonMapping", nullptr, GetGamepadButtonMapping, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"resetGamepadMapping", nullptr, ResetGamepadMapping, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"saveState", nullptr, SaveState, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"loadState", nullptr, LoadState, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"deleteSaveState", nullptr, DeleteSaveState, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"listSaveStates", nullptr, ListSaveStates, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
         {"parseRomMetadata", nullptr, ParseRomMetadata, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"getRuntimeStats", nullptr, GetRuntimeStats, nullptr, nullptr, nullptr, napi_default,

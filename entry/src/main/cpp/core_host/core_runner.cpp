@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include <fmt/format.h>
 #include <hilog/log.h>
 
 #include "audio/ohaudio_sink.h"
@@ -30,9 +31,11 @@
 #include "common/thread.h"
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
+#include "core/hle/kernel/kernel.h"
 #include "core/hle/service/service.h"
 #include "core/loader/loader.h"
 #include "core/perf_stats.h"
+#include "core/savestate.h"
 #include "core_host/ohos_window.h"
 #include "input/ohos_gamepad.h"
 #include "input/ohos_input.h"
@@ -216,6 +219,7 @@ SaveDirectories CoreRunner::GetSaveDirectories() const {
     }
     dirs.sdmc_dir = FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir);
     dirs.nand_dir = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir);
+    dirs.states_dir = FileUtil::GetUserPath(FileUtil::UserPath::StatesDir);
     return dirs;
 }
 
@@ -930,6 +934,248 @@ void CoreRunner::ResetGamepadMapping() {
     OhosGamepad::GetInstance().ResetMapping();
 }
 
+std::string CoreRunner::BuildSaveStatePath(uint64_t title_id, uint32_t slot) {
+    return fmt::format("{}{:016X}.{:02d}.cst",
+                       FileUtil::GetUserPath(FileUtil::UserPath::StatesDir), title_id, slot);
+}
+
+void CoreRunner::CancelPendingSaveStateLocked(const std::string& reason) {
+    if (!pending_savestate_.completed) {
+        pending_savestate_.op = SaveStateOp::None;
+        pending_savestate_.completed = true;
+        pending_savestate_.result = {false, SaveStateErrorCode::NotRunning, reason};
+        savestate_cv_.notify_all();
+    }
+}
+
+SaveStateResult CoreRunner::SaveState(int32_t slot) {
+    return ExecuteSaveStateRequest(SaveStateOp::Save, slot);
+}
+
+SaveStateResult CoreRunner::LoadState(int32_t slot) {
+    return ExecuteSaveStateRequest(SaveStateOp::Load, slot);
+}
+
+SaveStateResult CoreRunner::ExecuteSaveStateRequest(SaveStateOp op, int32_t slot) {
+    if (slot < kMinSaveStateSlot || slot > kMaxSaveStateSlot) {
+        return {false, SaveStateErrorCode::InvalidSlot,
+                "即时存档槽位无效（仅支持 1 ~ 5 号槽位）"};
+    }
+
+    std::scoped_lock lock(control_mutex_);
+    const auto cur = state_.load(std::memory_order_acquire);
+    if ((cur != RunnerState::Running && cur != RunnerState::Paused) ||
+        !session_loaded_.load(std::memory_order_acquire) || !emu_thread_.joinable()) {
+        return {false, SaveStateErrorCode::NotRunning,
+                "当前没有运行或暂停中的游戏会话，无法执行即时存档操作"};
+    }
+
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    const uint32_t u_slot = static_cast<uint32_t>(slot);
+
+    if (op == SaveStateOp::Load) {
+        const std::string path = BuildSaveStatePath(tid, u_slot);
+        if (!FileUtil::Exists(path)) {
+            return {false, SaveStateErrorCode::SlotNotFound,
+                    "槽位 " + std::to_string(slot) + " 暂无即时存档"};
+        }
+        const Core::SaveStateInfo info = Core::GetSaveStateInfo(tid, 0, u_slot);
+        if (info.slot != u_slot) {
+            return {false, SaveStateErrorCode::IoError,
+                    "槽位 " + std::to_string(slot) + " 的即时存档文件损坏或与当前游戏不匹配"};
+        }
+        if (info.status == Core::SaveStateInfo::ValidationStatus::BuildMismatch) {
+            return {false, SaveStateErrorCode::BuildMismatch,
+                    "该即时存档来自不兼容的核心构建版本，无法读取"};
+        }
+    }
+
+    std::unique_lock<std::mutex> plock(pause_mutex_);
+    if (!pending_savestate_.completed) {
+        return {false, SaveStateErrorCode::Busy, "已有即时存档任务正在执行，请稍候"};
+    }
+
+    pending_savestate_.op = op;
+    pending_savestate_.slot = u_slot;
+    pending_savestate_.completed = false;
+    pending_savestate_.result = {false, SaveStateErrorCode::InternalError, "操作未完成"};
+
+    // Wake EmulationThreadMain whether it is sleeping in Paused state or in Running frame_limiter
+    pause_cv_.notify_all();
+    Core::System::GetInstance().NotifyPendingWork();
+
+    const bool finished = savestate_cv_.wait_for(plock, std::chrono::seconds(20), [this] {
+        return pending_savestate_.completed || stop_requested_.load(std::memory_order_acquire);
+    });
+
+    if (!finished) {
+        pending_savestate_.op = SaveStateOp::None;
+        pending_savestate_.completed = true;
+        return {false, SaveStateErrorCode::AsyncPendingTimeout, "即时存档任务等待超时"};
+    }
+    if (!pending_savestate_.completed) {
+        pending_savestate_.op = SaveStateOp::None;
+        pending_savestate_.completed = true;
+        return {false, SaveStateErrorCode::NotRunning, "模拟会话已停止，操作已取消"};
+    }
+    return pending_savestate_.result;
+}
+
+void CoreRunner::ProcessPendingSaveStateOnEmuThread() {
+    SaveStateOp op = SaveStateOp::None;
+    uint32_t slot = 0;
+    {
+        std::scoped_lock plock(pause_mutex_);
+        if (pending_savestate_.completed || pending_savestate_.op == SaveStateOp::None) {
+            return;
+        }
+        op = pending_savestate_.op;
+        slot = pending_savestate_.slot;
+    }
+
+    auto complete_task = [this](SaveStateResult res) {
+        {
+            std::scoped_lock plock(pause_mutex_);
+            pending_savestate_.op = SaveStateOp::None;
+            pending_savestate_.result = std::move(res);
+            pending_savestate_.completed = true;
+        }
+        savestate_cv_.notify_all();
+    };
+
+    auto& system = Core::System::GetInstance();
+    if (!system.IsPoweredOn()) {
+        complete_task({false, SaveStateErrorCode::NotRunning, "核心尚未上电，无法存取即时存档"});
+        return;
+    }
+
+    // Drain any in-flight kernel async operations before snapshotting/restoring core state
+    const auto wait_start = std::chrono::steady_clock::now();
+    while (system.KernelRunning() && system.Kernel().AreAsyncOperationsPending()) {
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            complete_task({false, SaveStateErrorCode::NotRunning, "模拟正在停止，操作已取消"});
+            return;
+        }
+        if (std::chrono::steady_clock::now() - wait_start > std::chrono::seconds(5)) {
+            complete_task({false, SaveStateErrorCode::AsyncPendingTimeout,
+                           "核心存在未完成的异步操作，暂时无法存取即时存档"});
+            return;
+        }
+        const auto step_res = system.RunLoop();
+        if (step_res == Core::System::ResultStatus::ShutdownRequested) {
+            complete_task({false, SaveStateErrorCode::NotRunning, "模拟已请求关闭"});
+            return;
+        }
+    }
+
+    const bool is_save = (op == SaveStateOp::Save);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Executing %{public}s on EmulationThread (slot=%{public}u, paused=%{public}d)",
+                 is_save ? "SaveState" : "LoadState", slot, IsPauseRequested() ? 1 : 0);
+
+    try {
+        if (window_) {
+            window_->MakeCurrent();
+        }
+        if (is_save) {
+            system.SaveState(slot);
+            (void)std::fflush(nullptr);
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "SaveState completed (slot=%{public}u)", slot);
+            complete_task({true, SaveStateErrorCode::Success,
+                           "已保存至槽位 " + std::to_string(slot)});
+        } else {
+            const bool prev_audio_paused = AudioCore::OHAudioSink::IsGlobalPaused();
+            AudioCore::OHAudioSink::SetGlobalPaused(true);
+            SCOPE_EXIT({
+                if (!prev_audio_paused && !IsPauseRequested()) {
+                    AudioCore::OHAudioSink::SetGlobalPaused(false);
+                }
+            });
+
+            // Hold surface_mutex_ across LoadState so GLPresent thread cannot touch GPU
+            // while System::serialize tears down and reinitializes GPU/renderer.
+            {
+                std::scoped_lock surf_lock(surface_mutex_);
+                system.LoadState(slot);
+            }
+            if (window_) {
+                window_->MakeCurrent();
+            }
+            OhosInputHub::GetInstance().ReleaseTouch();
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "LoadState completed (slot=%{public}u)", slot);
+            complete_task({true, SaveStateErrorCode::Success,
+                           "已读取槽位 " + std::to_string(slot)});
+        }
+    } catch (const std::exception& ex) {
+        const std::string err = std::string(is_save ? "保存即时存档失败: " : "读取即时存档失败: ") +
+                                ex.what();
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
+        complete_task({false, SaveStateErrorCode::IoError, err});
+    } catch (...) {
+        const std::string err = is_save ? "保存即时存档时发生未知错误" : "读取即时存档时发生未知错误";
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, "%{public}s", err.c_str());
+        complete_task({false, SaveStateErrorCode::InternalError, err});
+    }
+}
+
+bool CoreRunner::DeleteSaveState(int32_t slot) {
+    if (slot < kMinSaveStateSlot || slot > kMaxSaveStateSlot) {
+        return false;
+    }
+    std::scoped_lock lock(control_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    const std::string path = BuildSaveStatePath(tid, static_cast<uint32_t>(slot));
+    if (!FileUtil::Exists(path)) {
+        return false;
+    }
+    const bool ok = FileUtil::Delete(path);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "DeleteSaveState slot=%{public}d ok=%{public}d", slot, ok ? 1 : 0);
+    return ok;
+}
+
+std::vector<SaveStateSlotInfo> CoreRunner::ListSaveStates() const {
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return {};
+    }
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+
+    std::vector<SaveStateSlotInfo> slots;
+    slots.reserve(kMaxSaveStateSlot - kMinSaveStateSlot + 1);
+    for (int32_t slot = kMinSaveStateSlot; slot <= kMaxSaveStateSlot; ++slot) {
+        SaveStateSlotInfo entry{};
+        entry.slot = slot;
+
+        const uint32_t u_slot = static_cast<uint32_t>(slot);
+        const std::string path = BuildSaveStatePath(tid, u_slot);
+        if (!FileUtil::Exists(path)) {
+            entry.exists = false;
+            entry.timestamp_ms = 0;
+            entry.status = "empty";
+            slots.push_back(std::move(entry));
+            continue;
+        }
+
+        const Core::SaveStateInfo info = Core::GetSaveStateInfo(tid, 0, u_slot);
+        entry.exists = true;
+        if (info.slot == u_slot) {
+            entry.timestamp_ms = static_cast<int64_t>(info.time) * 1000LL;
+            entry.status = (info.status == Core::SaveStateInfo::ValidationStatus::OK) ? "ok"
+                                                                                       : "outdated";
+        } else {
+            entry.timestamp_ms = 0;
+            entry.status = "outdated";
+        }
+        slots.push_back(std::move(entry));
+    }
+    return slots;
+}
+
 void CoreRunner::PresentThreadMain() {
     Common::SetCurrentThreadName("AzaharGLPresent");
     while (!present_stop_.load(std::memory_order_acquire)) {
@@ -981,6 +1227,12 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     };
 
     auto cleanup = [&]() {
+        session_loaded_.store(false, std::memory_order_release);
+        active_title_id_.store(0, std::memory_order_release);
+        {
+            std::scoped_lock plock(pause_mutex_);
+            CancelPendingSaveStateLocked("模拟线程已退出，即时存档任务已取消");
+        }
         AudioCore::OHAudioSink::SetGlobalPaused(true);
         OhosInputHub::GetInstance().ResetAllInputs();
         present_stop_.store(true, std::memory_order_release);
@@ -1074,7 +1326,11 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
                 return;
             }
             system_loaded = true;
-            system.GPU().ApplyPerProgramSettings(program_id);
+            u64 loaded_title_id = program_id;
+            (void)system.GetAppLoader().ReadProgramId(loaded_title_id);
+            active_title_id_.store(loaded_title_id, std::memory_order_release);
+            session_loaded_.store(true, std::memory_order_release);
+            system.GPU().ApplyPerProgramSettings(loaded_title_id);
         } catch (const std::exception& ex) {
             const std::string hint =
                 backend == GraphicsBackend::Vulkan ? "（建议切换至 OpenGL ES 3.2 重试）" : "";
@@ -1121,13 +1377,28 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     uint64_t loop_slices = 0;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
+        ProcessPendingSaveStateOnEmuThread();
+
         if (IsPauseRequested()) {
-            std::unique_lock<std::mutex> plock(pause_mutex_);
-            pause_cv_.wait(plock, [this] {
-                return !IsPauseRequested() || stop_requested_.load(std::memory_order_acquire);
-            });
+            bool has_save_task = false;
+            {
+                std::unique_lock<std::mutex> plock(pause_mutex_);
+                pause_cv_.wait(plock, [this] {
+                    return !IsPauseRequested() ||
+                           stop_requested_.load(std::memory_order_acquire) ||
+                           (!pending_savestate_.completed &&
+                            pending_savestate_.op != SaveStateOp::None);
+                });
+                has_save_task = (!pending_savestate_.completed &&
+                                 pending_savestate_.op != SaveStateOp::None);
+            }
             if (stop_requested_.load(std::memory_order_acquire)) {
                 break;
+            }
+            if (has_save_task) {
+                // Execute single Save/Load task cleanly on EmulationThread, then stay Paused
+                ProcessPendingSaveStateOnEmuThread();
+                continue;
             }
             if (window_) {
                 window_->PollEvents();

@@ -39,6 +39,35 @@ struct SaveDirectories {
     std::string user_dir;
     std::string sdmc_dir;
     std::string nand_dir;
+    std::string states_dir;
+};
+
+constexpr int32_t kMinSaveStateSlot = 1;
+constexpr int32_t kMaxSaveStateSlot = 5;
+
+enum class SaveStateErrorCode : int32_t {
+    Success = 0,
+    InvalidSlot = 1,
+    NotRunning = 2,
+    SlotNotFound = 3,
+    BuildMismatch = 4,
+    AsyncPendingTimeout = 5,
+    Busy = 6,
+    IoError = 7,
+    InternalError = 8,
+};
+
+struct SaveStateResult {
+    bool ok{false};
+    SaveStateErrorCode code{SaveStateErrorCode::Success};
+    std::string message;
+};
+
+struct SaveStateSlotInfo {
+    int32_t slot{0};
+    bool exists{false};
+    int64_t timestamp_ms{0};
+    std::string status{"empty"}; // "empty" | "ok" | "outdated"
 };
 
 struct RuntimeStats {
@@ -130,6 +159,12 @@ public:
     std::vector<GamepadButtonBinding> GetGamepadButtonMapping() const;
     void ResetGamepadMapping();
 
+    /// Thread-safe 5-slot Save States (works safely in both Running and Paused states)
+    SaveStateResult SaveState(int32_t slot);
+    SaveStateResult LoadState(int32_t slot);
+    bool DeleteSaveState(int32_t slot);
+    std::vector<SaveStateSlotInfo> ListSaveStates() const;
+
     RuntimeStats GetRuntimeStats() const;
 
 private:
@@ -143,6 +178,24 @@ private:
     void StopLocked(bool release_rom_source);
     void ReleaseOwnedFdLocked();
     bool IsPauseRequested() const noexcept;
+
+    enum class SaveStateOp : int32_t {
+        None = 0,
+        Save = 1,
+        Load = 2,
+    };
+
+    struct PendingSaveStateTask {
+        SaveStateOp op{SaveStateOp::None};
+        uint32_t slot{0};
+        bool completed{true};
+        SaveStateResult result{};
+    };
+
+    SaveStateResult ExecuteSaveStateRequest(SaveStateOp op, int32_t slot);
+    void ProcessPendingSaveStateOnEmuThread();
+    void CancelPendingSaveStateLocked(const std::string& reason);
+    static std::string BuildSaveStatePath(uint64_t title_id, uint32_t slot);
 
     void ApplyCoreSettings(GraphicsBackend backend);
     void UpdateCachedLayoutLocked();
@@ -165,11 +218,15 @@ private:
     bool boot_done_{false};
     LaunchResult boot_result_{};
 
-    // Pause / Resume synchronization
+    // Pause / Resume & SaveState task synchronization
     mutable std::mutex pause_mutex_;
     std::condition_variable pause_cv_;
+    std::condition_variable savestate_cv_;
+    PendingSaveStateTask pending_savestate_{};
     std::atomic<bool> user_paused_{false};
     std::atomic<bool> bg_paused_{false};
+    std::atomic<bool> session_loaded_{false};
+    std::atomic<uint64_t> active_title_id_{0};
 
     // Leaf lock guarding paths and human-readable status/error strings
     mutable std::mutex state_mutex_;
