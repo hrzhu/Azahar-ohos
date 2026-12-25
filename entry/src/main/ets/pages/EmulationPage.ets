@@ -6,8 +6,12 @@ import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import azaharNapi, {
+  GamepadButtonBinding,
+  GamepadStatus,
   LaunchResult,
   RuntimeStats,
+  SaveStateResult,
+  SaveStateSlotInfo,
   ScreenLayoutMetrics
 } from 'libentry.so';
 import {
@@ -20,16 +24,21 @@ import {
   EmulationStateValue,
   GraphicsBackendValue,
   LaunchErrorCodeValue,
+  SaveStateSlotRange,
   ScreenLayoutModeValue,
   getBackendShortLabel,
+  getButton3DSLabel,
+  getGamepadKeyLabel,
   getLaunchErrorMessage,
   getLaunchErrorTitle,
+  getSaveStateErrorMessage,
   isGamepadKeyCode,
   isUriAccessErrorCode
 } from '../utils/NativeContract';
 import { openRomReadOnlyFd, OpenRomFdResult } from '../utils/RomManager';
 import { EmulationRouteParams } from './Index';
 import { FpsOverlay } from '../components/FpsOverlay';
+import { InGameMenu } from '../components/InGameMenu';
 import { VirtualPad } from '../components/VirtualPad';
 
 const DOMAIN = 0xD001;
@@ -119,12 +128,18 @@ struct EmulationPage {
   @State autoHidePadOnGamepad: boolean = true;
   @State showFpsOverlay: boolean = true;
 
-  // In-game menu & virtual pad visibility state
+  // In-game menu, save states & gamepad mapping state
   @State menuVisible: boolean = false;
   @State virtualPadUserVisible: boolean = true;
   @State virtualPadAutoHidden: boolean = false;
+  @State gamepadAvailable: boolean = false;
   @State gamepadConnectedCount: number = 0;
   @State activeGamepadName: string = '';
+  @State saveSlots: SaveStateSlotInfo[] = [];
+  @State saveStateBusy: boolean = false;
+  @State gamepadBindings: GamepadButtonBinding[] = [];
+  @State showGamepadMappingModal: boolean = false;
+  @State capturingForButton: number = -1;
 
   private safeTopPx: number = 0;
   private safeBottomPx: number = 0;
@@ -219,6 +234,14 @@ struct EmulationPage {
 
   onBackPress(): boolean {
     if (this.menuVisible) {
+      if (this.capturingForButton >= 0) {
+        this.capturingForButton = -1;
+        return true;
+      }
+      if (this.showGamepadMappingModal) {
+        this.showGamepadMappingModal = false;
+        return true;
+      }
       this.closeMenuAndResume();
       return true;
     }
@@ -454,6 +477,19 @@ struct EmulationPage {
    * Game Controller Kit in C++ continues receiving physical gamepad input directly.
    */
   private handleRootKeyEvent(event: KeyEvent): boolean {
+    // Support live physical gamepad key capture when binding inside the mapping sub-panel
+    if (this.menuVisible && this.showGamepadMappingModal && this.capturingForButton >= 0) {
+      if (event.type === KeyType.Down && isGamepadKeyCode(event.keyCode)) {
+        const targetBtn: number = this.capturingForButton;
+        this.assignGamepadKeyBinding(event.keyCode, targetBtn);
+        event.stopPropagation();
+        return true;
+      }
+      if (isGamepadKeyCode(event.keyCode)) {
+        event.stopPropagation();
+        return true;
+      }
+    }
     if (!this.menuVisible && isGamepadKeyCode(event.keyCode)) {
       event.stopPropagation();
       return true;
@@ -742,11 +778,16 @@ struct EmulationPage {
     } catch {
       // Ignore pause error
     }
+    this.showGamepadMappingModal = false;
+    this.capturingForButton = -1;
     this.refreshStats();
+    this.refreshSaveStatesAndGamepad();
     this.menuVisible = true;
   }
 
   private closeMenuAndResume(): void {
+    this.showGamepadMappingModal = false;
+    this.capturingForButton = -1;
     this.menuVisible = false;
     try {
       if (this.runnerState === EmulationStateValue.PAUSED) {
@@ -757,6 +798,318 @@ struct EmulationPage {
     }
     this.refreshStats();
     this.requestRootFocus();
+  }
+
+  private buildEmptySaveSlots(): SaveStateSlotInfo[] {
+    const out: SaveStateSlotInfo[] = [];
+    for (let slot: number = SaveStateSlotRange.MIN; slot <= SaveStateSlotRange.MAX; slot++) {
+      out.push({
+        slot: slot,
+        exists: false,
+        timestampMs: 0,
+        status: 'empty',
+      });
+    }
+    return out;
+  }
+
+  private refreshSaveStatesAndGamepad(): void {
+    try {
+      const slots: SaveStateSlotInfo[] = azaharNapi.listSaveStates();
+      this.saveSlots = slots.length > 0 ? slots : this.buildEmptySaveSlots();
+    } catch {
+      this.saveSlots = this.buildEmptySaveSlots();
+    }
+
+    try {
+      const status: GamepadStatus = azaharNapi.getGamepadStatus();
+      this.gamepadAvailable = status.available;
+      this.gamepadConnectedCount = status.connectedCount;
+      this.activeGamepadName = status.activeDeviceName;
+    } catch {
+      this.gamepadAvailable = false;
+    }
+
+    try {
+      this.gamepadBindings = azaharNapi.getGamepadButtonMapping();
+    } catch {
+      this.gamepadBindings = [];
+    }
+  }
+
+  private handleMenuTogglePause(): void {
+    try {
+      if (this.runnerState === EmulationStateValue.RUNNING) {
+        azaharNapi.pauseEmulation();
+      } else if (this.runnerState === EmulationStateValue.PAUSED) {
+        azaharNapi.resumeEmulation();
+      }
+    } catch {
+      // Ignore pause/resume failure
+    }
+    this.refreshStats();
+  }
+
+  private confirmRestartEmulation(): void {
+    if (this.isLaunching || this.isExiting || this.runnerState === EmulationStateValue.STOPPING) {
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '重启游戏',
+        message: '确定要重新启动当前游戏吗？未保存的游戏进度将会丢失。',
+        autoCancel: true,
+        alignment: DialogAlignment.Center,
+        primaryButton: {
+          value: '取消',
+          fontColor: $r('app.color.azahar_text_secondary'),
+          action: () => {},
+        },
+        secondaryButton: {
+          value: '重启',
+          fontColor: $r('app.color.azahar_danger'),
+          action: () => {
+            this.executeRestartEmulation();
+          },
+        },
+      });
+    } catch {
+      this.executeRestartEmulation();
+    }
+  }
+
+  private async executeRestartEmulation(): Promise<void> {
+    if (this.isLaunching || this.isExiting || this.runnerState === EmulationStateValue.STOPPING) {
+      return;
+    }
+    this.isLaunching = true;
+    this.menuVisible = false;
+    this.showGamepadMappingModal = false;
+    this.capturingForButton = -1;
+    this.releaseBottomScreenTouch();
+    try {
+      const res: LaunchResult = azaharNapi.restartEmulation();
+      if (res.ok) {
+        this.applyScreenLayoutToNative();
+        this.refreshStats();
+        this.requestRootFocus();
+        this.showToast('已重启游戏');
+        return;
+      }
+      if (res.code === LaunchErrorCodeValue.BUSY_OR_INVALID_STATE ||
+        res.code === LaunchErrorCodeValue.INVALID_FD) {
+        azaharNapi.stopEmulation();
+        await this.launchCurrentRomInner();
+        this.requestRootFocus();
+        return;
+      }
+      this.showLaunchErrorDialog(res.code, res.message);
+    } finally {
+      this.isLaunching = false;
+      this.refreshStats();
+    }
+  }
+
+  private handleSaveSlotRequest(slot: number, overwrite: boolean): void {
+    if (this.saveStateBusy) {
+      return;
+    }
+    if (overwrite) {
+      try {
+        this.getUIContext().showAlertDialog({
+          title: `覆盖槽位 ${slot}`,
+          message: `槽位 ${slot} 已有即时存档，确定要覆盖保存当前进度吗？`,
+          autoCancel: true,
+          alignment: DialogAlignment.Center,
+          primaryButton: {
+            value: '取消',
+            fontColor: $r('app.color.azahar_text_secondary'),
+            action: () => {},
+          },
+          secondaryButton: {
+            value: '覆盖保存',
+            fontColor: $r('app.color.azahar_accent'),
+            action: () => {
+              this.executeSaveState(slot);
+            },
+          },
+        });
+        return;
+      } catch {
+        // Fallback to direct save if dialog fails
+      }
+    }
+    this.executeSaveState(slot);
+  }
+
+  private executeSaveState(slot: number): void {
+    if (this.saveStateBusy) {
+      return;
+    }
+    this.saveStateBusy = true;
+    try {
+      const res: SaveStateResult = azaharNapi.saveState(slot);
+      this.showToast(getSaveStateErrorMessage(res.code, res.message));
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'saveState(%{public}d) threw: %{public}s', slot, JSON.stringify(err));
+      this.showToast('保存即时存档失败');
+    } finally {
+      this.saveStateBusy = false;
+      this.refreshSaveStatesAndGamepad();
+    }
+  }
+
+  private executeLoadState(slot: number): void {
+    if (this.saveStateBusy) {
+      return;
+    }
+    this.saveStateBusy = true;
+    try {
+      const res: SaveStateResult = azaharNapi.loadState(slot);
+      this.showToast(getSaveStateErrorMessage(res.code, res.message));
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'loadState(%{public}d) threw: %{public}s', slot, JSON.stringify(err));
+      this.showToast('读取即时存档失败');
+    } finally {
+      this.saveStateBusy = false;
+      this.refreshSaveStatesAndGamepad();
+    }
+  }
+
+  private confirmDeleteSaveState(slot: number): void {
+    if (this.saveStateBusy) {
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: `删除槽位 ${slot} 存档`,
+        message: `确定要删除槽位 ${slot} 的即时存档吗？删除后无法恢复。`,
+        autoCancel: true,
+        alignment: DialogAlignment.Center,
+        primaryButton: {
+          value: '取消',
+          fontColor: $r('app.color.azahar_text_secondary'),
+          action: () => {},
+        },
+        secondaryButton: {
+          value: '删除',
+          fontColor: $r('app.color.azahar_danger'),
+          action: () => {
+            this.executeDeleteSaveState(slot);
+          },
+        },
+      });
+    } catch {
+      this.executeDeleteSaveState(slot);
+    }
+  }
+
+  private executeDeleteSaveState(slot: number): void {
+    if (this.saveStateBusy) {
+      return;
+    }
+    this.saveStateBusy = true;
+    try {
+      const ok: boolean = azaharNapi.deleteSaveState(slot);
+      this.showToast(ok ? `已删除槽位 ${slot} 存档` : `槽位 ${slot} 无可删除的存档`);
+    } catch {
+      this.showToast('删除即时存档失败');
+    } finally {
+      this.saveStateBusy = false;
+      this.refreshSaveStatesAndGamepad();
+    }
+  }
+
+  private handleSelectLayoutMode(mode: number): void {
+    if (this.isLandscape) {
+      this.landscapeLayoutMode = mode;
+      this.controlStore.setLandscapeLayoutMode(mode).catch(() => {});
+    } else {
+      this.portraitLayoutMode = mode;
+      this.controlStore.setPortraitLayoutMode(mode).catch(() => {});
+    }
+    this.releaseBottomScreenTouch();
+    this.applyScreenLayoutToNative();
+  }
+
+  private handleSetSwapScreen(swap: boolean): void {
+    if (this.swapScreen === swap) {
+      return;
+    }
+    this.swapScreen = swap;
+    this.releaseBottomScreenTouch();
+    this.applyScreenLayoutToNative();
+    this.controlStore.setSwapScreen(swap).catch(() => {});
+  }
+
+  private handleSetAudioMuted(muted: boolean): void {
+    try {
+      azaharNapi.setAudioMuted(muted);
+      this.isMuted = azaharNapi.isAudioMuted();
+    } catch {
+      // Ignore audio toggle failure
+    }
+  }
+
+  private handleSetVirtualPadVisible(visible: boolean): void {
+    this.virtualPadUserVisible = visible;
+    if (visible) {
+      // Override gamepad auto-hide using current timestamp so manual re-show stays active until newer input
+      this.virtualPadAutoHidden = false;
+      this.manualShowPadTimestampMs = Math.max(Date.now(), this.lastSeenGamepadInputMs);
+    }
+  }
+
+  private handleChangePadOpacity(opacity: number): void {
+    this.virtualPadOpacity = opacity;
+    this.controlStore.setVirtualPadOpacity(opacity).catch(() => {});
+  }
+
+  private handleSetHapticEnabled(enabled: boolean): void {
+    this.hapticFeedbackEnabled = enabled;
+    this.controlStore.setHapticFeedbackEnabled(enabled).catch(() => {});
+  }
+
+  private handleSetAutoHideOnGamepad(enabled: boolean): void {
+    this.autoHidePadOnGamepad = enabled;
+    if (!enabled) {
+      this.virtualPadAutoHidden = false;
+    }
+    this.controlStore.setAutoHidePadOnGamepad(enabled).catch(() => {});
+  }
+
+  private handleSetShowFpsOverlay(show: boolean): void {
+    this.showFpsOverlay = show;
+    this.controlStore.setShowFpsOverlay(show).catch(() => {});
+  }
+
+  private assignGamepadKeyBinding(keyCode: number, button3ds: number): void {
+    try {
+      const ok: boolean = azaharNapi.setGamepadButtonMapping(keyCode, button3ds);
+      if (ok) {
+        const updated: GamepadButtonBinding[] = azaharNapi.getGamepadButtonMapping();
+        this.gamepadBindings = updated;
+        this.controlStore.saveGamepadBindings(updated).catch(() => {});
+        this.showToast(`已将 ${getGamepadKeyLabel(keyCode)} 绑定至 ${getButton3DSLabel(button3ds)}`);
+      } else {
+        this.showToast('键位映射设置失败');
+      }
+    } catch {
+      this.showToast('键位映射设置失败');
+    }
+    this.capturingForButton = -1;
+  }
+
+  private handleResetGamepadMapping(): void {
+    try {
+      azaharNapi.resetGamepadMapping();
+      this.gamepadBindings = azaharNapi.getGamepadButtonMapping();
+      this.controlStore.clearCustomGamepadBindings().catch(() => {});
+      this.capturingForButton = -1;
+      this.showToast('已恢复默认手柄键位映射');
+    } catch {
+      this.showToast('恢复默认映射失败');
+    }
   }
 
   private handleSwitchBackend(targetBackend: number): void {
@@ -946,42 +1299,146 @@ struct EmulationPage {
       }
 
       // Top-right non-intrusive floating controls (menu trigger + single-screen swap button)
-      Row({ space: 8 }) {
-        if (this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
-          Button(this.swapScreen ? '切上屏' : '切下屏')
-            .type(ButtonType.Capsule)
-            .height(34)
-            .padding({ left: 12, right: 12 })
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#F2FFFFFF')
-            .backgroundColor('#8814161A')
-            .border({ width: 1, color: '#33FFFFFF' })
-            .focusable(false)
-            .accessibilityText('切换主副屏幕')
-            .onClick(() => {
-              this.handleSwapScreenToggle();
-            })
-        }
+      if (!this.menuVisible) {
+        Row({ space: 8 }) {
+          if (this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
+            Button(this.swapScreen ? '切上屏' : '切下屏')
+              .type(ButtonType.Capsule)
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F2FFFFFF')
+              .backgroundColor('#8814161A')
+              .border({ width: 1, color: '#33FFFFFF' })
+              .focusable(false)
+              .accessibilityText('切换主副屏幕')
+              .onClick(() => {
+                this.handleSwapScreenToggle();
+              })
+          }
 
-        Button({ type: ButtonType.Circle }) {
-          Text('☰')
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#F2FFFFFF')
+          Button({ type: ButtonType.Circle }) {
+            Text('☰')
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#F2FFFFFF')
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor('#8814161A')
+          .border({ width: 1, color: '#33FFFFFF' })
+          .focusable(false)
+          .accessibilityText('打开游戏菜单')
+          .onClick(() => {
+            this.openMenuAndPause();
+          })
         }
-        .width(36)
-        .height(36)
-        .backgroundColor('#8814161A')
-        .border({ width: 1, color: '#33FFFFFF' })
+        .position({ right: this.rightAvoidVp, top: this.topAvoidVp })
         .focusable(false)
-        .accessibilityText('打开游戏菜单')
-        .onClick(() => {
-          this.openMenuAndPause();
+      }
+
+      // In-game floating menu (5-slot save states, display/input quick toggles, gamepad mapping)
+      if (this.menuVisible) {
+        InGameMenu({
+          gameTitle: this.gameTitle,
+          isLandscape: this.isLandscape,
+          isPaused: this.isPaused(),
+          isActiveSession: this.isActiveSession(),
+          isLaunching: this.isLaunching,
+          activeBackend: this.activeBackend,
+          isMuted: this.isMuted,
+          currentLayoutMode: this.getCurrentDesiredLayoutMode(),
+          swapScreen: this.swapScreen,
+          virtualPadShown: this.isVirtualPadVisible(),
+          virtualPadAutoHidden: this.virtualPadAutoHidden,
+          virtualPadOpacity: this.virtualPadOpacity,
+          hapticFeedbackEnabled: this.hapticFeedbackEnabled,
+          autoHidePadOnGamepad: this.autoHidePadOnGamepad,
+          showFpsOverlay: this.showFpsOverlay,
+          topAvoidVp: this.topAvoidVp,
+          bottomAvoidVp: this.bottomAvoidVp,
+          rightAvoidVp: this.rightAvoidVp,
+          saveSlots: this.saveSlots,
+          saveStateBusy: this.saveStateBusy,
+          gamepadAvailable: this.gamepadAvailable,
+          gamepadConnectedCount: this.gamepadConnectedCount,
+          activeGamepadName: this.activeGamepadName,
+          gamepadBindings: this.gamepadBindings,
+          showGamepadMappingModal: this.showGamepadMappingModal,
+          capturingForButton: this.capturingForButton,
+          onResume: () => {
+            this.closeMenuAndResume();
+          },
+          onTogglePause: () => {
+            this.handleMenuTogglePause();
+          },
+          onRestart: () => {
+            this.confirmRestartEmulation();
+          },
+          onExit: () => {
+            this.safeExit();
+          },
+          onSaveSlot: (slot: number, overwrite: boolean) => {
+            this.handleSaveSlotRequest(slot, overwrite);
+          },
+          onLoadSlot: (slot: number) => {
+            this.executeLoadState(slot);
+          },
+          onDeleteSlot: (slot: number) => {
+            this.confirmDeleteSaveState(slot);
+          },
+          onSelectLayoutMode: (mode: number) => {
+            this.handleSelectLayoutMode(mode);
+          },
+          onToggleSwapScreen: (swap: boolean) => {
+            this.handleSetSwapScreen(swap);
+          },
+          onSwitchBackend: (backend: number) => {
+            this.handleSwitchBackend(backend);
+          },
+          onToggleMute: (muted: boolean) => {
+            this.handleSetAudioMuted(muted);
+          },
+          onToggleVirtualPadVisible: (visible: boolean) => {
+            this.handleSetVirtualPadVisible(visible);
+          },
+          onChangePadOpacity: (opacity: number) => {
+            this.handleChangePadOpacity(opacity);
+          },
+          onToggleHaptic: (enabled: boolean) => {
+            this.handleSetHapticEnabled(enabled);
+          },
+          onToggleAutoHideGamepad: (enabled: boolean) => {
+            this.handleSetAutoHideOnGamepad(enabled);
+          },
+          onToggleShowFps: (show: boolean) => {
+            this.handleSetShowFpsOverlay(show);
+          },
+          onOpenGamepadMapping: () => {
+            this.refreshSaveStatesAndGamepad();
+            this.capturingForButton = -1;
+            this.showGamepadMappingModal = true;
+          },
+          onCloseGamepadMapping: () => {
+            this.capturingForButton = -1;
+            this.showGamepadMappingModal = false;
+          },
+          onStartCaptureButton: (button3ds: number) => {
+            this.capturingForButton = button3ds;
+            this.requestRootFocus();
+          },
+          onCancelCaptureButton: () => {
+            this.capturingForButton = -1;
+          },
+          onAssignGamepadKey: (keyCode: number, button3ds: number) => {
+            this.assignGamepadKeyBinding(keyCode, button3ds);
+          },
+          onResetGamepadMapping: () => {
+            this.handleResetGamepadMapping();
+          },
         })
       }
-      .position({ right: this.rightAvoidVp, top: this.topAvoidVp })
-      .focusable(false)
     }
     .id('azahar_emu_root')
     .width('100%')
