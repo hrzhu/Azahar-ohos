@@ -396,6 +396,28 @@ napi_value IsAudioMuted(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsAudioMuted());
 }
 
+// setAsyncShaderCompilation(enabled: boolean): void
+napi_value SetAsyncShaderCompilation(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setAsyncShaderCompilation requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = false;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetAsyncShaderCompilation(enabled);
+    return MakeUndefined(env);
+}
+
+// getAsyncShaderCompilation(): boolean
+napi_value GetAsyncShaderCompilation(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetAsyncShaderCompilation());
+}
+
 // setAudioPaused(paused: boolean): void
 napi_value SetAudioPaused(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -878,6 +900,10 @@ static napi_value Init(napi_env env, napi_value exports) {
          nullptr},
         {"setAudioMuted", nullptr, SetAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isAudioMuted", nullptr, IsAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setAsyncShaderCompilation", nullptr, SetAsyncShaderCompilation, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getAsyncShaderCompilation", nullptr, GetAsyncShaderCompilation, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"isAudioPaused", nullptr, IsAudioPaused, nullptr, nullptr, nullptr, napi_default, nullptr},

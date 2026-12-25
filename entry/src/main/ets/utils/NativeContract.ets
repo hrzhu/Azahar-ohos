@@ -108,6 +108,17 @@ export function getBackendShortLabel(backend: number): string {
   return backend === GraphicsBackendValue.GLES ? 'GLES 3.2' : 'Vulkan';
 }
 
+/**
+ * Async shader compilation only takes effect on Vulkan. The C++ core forces it off on OpenGL ES
+ * (upstream GL renderer does not consume the setting; no shared-context compile path is enabled).
+ * Upstream RasterizerVulkan latches the value at init, so changes apply on the next start/restart.
+ */
+export const ASYNC_SHADER_REQUIRES_RESTART: boolean = true;
+
+export function isAsyncShaderEffective(backend: number): boolean {
+  return backend === GraphicsBackendValue.VULKAN;
+}
+
 export function getLayoutModeLabel(mode: number): string {
   switch (mode) {
     case ScreenLayoutModeValue.PORTRAIT_STACKED:

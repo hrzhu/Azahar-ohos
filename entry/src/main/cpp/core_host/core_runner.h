@@ -125,6 +125,11 @@ public:
     void SetAudioPaused(bool paused);
     bool IsAudioPaused() const;
 
+    /// Async shader compilation preference (Vulkan only; forced off on GLES).
+    /// Applied by ApplyCoreSettings() at the next Start/Restart, not hot-applied.
+    void SetAsyncShaderCompilation(bool enabled);
+    bool GetAsyncShaderCompilation() const;
+
     /// Emulation lifecycle controls (thread-safe)
     bool Start(const std::string& rom_path);
     LaunchResult StartWithPath(const std::string& rom_path);
@@ -245,6 +250,7 @@ private:
     ScreenLayoutMode cached_effective_mode_{ScreenLayoutMode::PortraitStacked};
 
     std::atomic<GraphicsBackend> selected_backend_{GraphicsBackend::Vulkan};
+    std::atomic<bool> async_shader_compilation_{false};
     std::atomic<RunnerState> state_{RunnerState::Idle};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> present_stop_{false};

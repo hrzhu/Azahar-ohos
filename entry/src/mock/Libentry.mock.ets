@@ -68,6 +68,11 @@ const NativeMock: Record<string, Object> = {
   'isAudioPaused': (): boolean => {
     return false;
   },
+  'setAsyncShaderCompilation': (): void => {
+  },
+  'getAsyncShaderCompilation': (): boolean => {
+    return false;
+  },
   'parseRomMetadata': (): RomMetadata => {
     const meta: RomMetadata = {
       ok: true,

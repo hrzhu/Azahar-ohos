@@ -238,6 +238,13 @@ export const isAudioMuted: () => boolean;
 export const setAudioPaused: (paused: boolean) => void;
 export const isAudioPaused: () => boolean;
 
+/**
+ * Async shader compilation preference (Vulkan only; forced off on OpenGL ES).
+ * Upstream RasterizerVulkan reads it once at init, so changes apply on the next start/restart.
+ */
+export const setAsyncShaderCompilation: (enabled: boolean) => void;
+export const getAsyncShaderCompilation: () => boolean;
+
 export const setButtonState: (button: number, pressed: boolean) => void;
 export const setAnalogState: (analog: number, x: number, y: number) => void;
 export const setMicBlowing: (active: boolean) => void;

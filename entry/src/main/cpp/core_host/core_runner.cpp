@@ -422,6 +422,19 @@ bool CoreRunner::IsAudioPaused() const {
     return AudioCore::OHAudioSink::IsGlobalPaused();
 }
 
+void CoreRunner::SetAsyncShaderCompilation(bool enabled) {
+    // Only the stored preference changes here; Settings::values is written on the emulation
+    // thread by ApplyCoreSettings() at the next Start/Restart (Vulkan latches it at init).
+    async_shader_compilation_.store(enabled, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Async shader compilation preference set to %{public}d (applies on next start)",
+                 enabled ? 1 : 0);
+}
+
+bool CoreRunner::GetAsyncShaderCompilation() const {
+    return async_shader_compilation_.load(std::memory_order_acquire);
+}
+
 void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     // 1. Strict Redline: Zero JIT / FastInterp only (preserves W^X memory protection)
     Settings::values.use_cpu_jit.SetValue(false);
@@ -471,7 +484,14 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.shaders_accurate_mul.SetValue(true);
     Settings::values.spirv_shader_gen.SetValue(true);
     Settings::values.disable_spirv_optimizer.SetValue(true);
-    Settings::values.async_shader_compilation.SetValue(false);
+    // Async shader compilation (v1.0.8). Upstream RasterizerVulkan latches this value once in its
+    // constructor (vk_rasterizer.cpp: async_shaders{...GetValue()}), so a change only takes effect
+    // on the next Start/Restart. Default is OFF for A/B verification on device. The OpenGL ES
+    // renderer does not consume this setting; it is forced OFF on GLES as a safety fallback so no
+    // shared-EGL-context compile path can ever be enabled there.
+    const bool async_shaders = backend == GraphicsBackend::Vulkan &&
+                               async_shader_compilation_.load(std::memory_order_acquire);
+    Settings::values.async_shader_compilation.SetValue(async_shaders);
     Settings::values.async_presentation.SetValue(true);
     Settings::values.use_disk_shader_cache.SetValue(true);
     Settings::values.use_vsync.SetValue(false);
