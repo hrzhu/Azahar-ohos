@@ -5,15 +5,26 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import azaharNapi, { LaunchResult, RuntimeStats } from 'libentry.so';
+import azaharNapi, {
+  LaunchResult,
+  RuntimeStats,
+  ScreenLayoutMetrics
+} from 'libentry.so';
+import {
+  ControlPreferences,
+  ControlPreferencesStore,
+  VIRTUAL_PAD_OPACITY_DEFAULT
+} from '../store/ControlPreferencesStore';
 import { GameLibraryStore } from '../store/GameLibraryStore';
 import {
   EmulationStateValue,
   GraphicsBackendValue,
   LaunchErrorCodeValue,
+  ScreenLayoutModeValue,
   getBackendShortLabel,
   getLaunchErrorMessage,
   getLaunchErrorTitle,
+  isGamepadKeyCode,
   isUriAccessErrorCode
 } from '../utils/NativeContract';
 import { openRomReadOnlyFd, OpenRomFdResult } from '../utils/RomManager';
@@ -26,19 +37,22 @@ class EmulationSurfaceController extends XComponentController {
   private readonly backendTag: string;
   private readonly backendId: number;
   private readonly onReady: (backendId: number, surfaceId: string, width: number, height: number) => void;
-  private readonly onChanged: () => void;
+  private readonly onChanged: (width: number, height: number) => void;
+  private readonly onDestroyed: () => void;
 
   constructor(
     backendTag: string,
     backendId: number,
     onReady: (backendId: number, surfaceId: string, width: number, height: number) => void,
-    onChanged: () => void
+    onChanged: (width: number, height: number) => void,
+    onDestroyed: () => void
   ) {
     super();
     this.backendTag = backendTag;
     this.backendId = backendId;
     this.onReady = onReady;
     this.onChanged = onChanged;
+    this.onDestroyed = onDestroyed;
   }
 
   onSurfaceCreated(surfaceId: string): void {
@@ -57,14 +71,14 @@ class EmulationSurfaceController extends XComponentController {
     hilog.info(DOMAIN, TAG, '[%{public}s] onSurfaceChanged id=%{public}s %{public}dx%{public}d',
       this.backendTag, surfaceId, width, height);
     azaharNapi.onSurfaceChanged(surfaceId, width, height);
-    this.onChanged();
+    this.onChanged(width, height);
   }
 
   onSurfaceDestroyed(surfaceId: string): void {
     hilog.info(DOMAIN, TAG, '[%{public}s] onSurfaceDestroyed id=%{public}s',
       this.backendTag, surfaceId);
     azaharNapi.onSurfaceDestroyed(surfaceId);
-    this.onChanged();
+    this.onDestroyed();
   }
 }
 
@@ -75,15 +89,41 @@ struct EmulationPage {
   @State activeBackend: number = GraphicsBackendValue.VULKAN;
   @State runnerState: number = EmulationStateValue.IDLE;
   @State isMuted: boolean = false;
-  @State toolbarExpanded: boolean = true;
   @State systemFps: number = 0;
   @State gameFps: number = 0;
   @State emulationSpeed: number = 0;
   @State statusText: string = '正在准备渲染画面...';
+  @State isLaunching: boolean = false;
+
+  // Screen geometry, orientation & safe area insets (vp for UI, px for C++ XComponent)
+  @State isLandscape: boolean = false;
   @State topAvoidVp: number = 12;
   @State bottomAvoidVp: number = 8;
-  @State sideAvoidVp: number = 12;
-  @State isLaunching: boolean = false;
+  @State leftAvoidVp: number = 12;
+  @State rightAvoidVp: number = 12;
+  @State componentWidthVp: number = 0;
+  @State componentHeightVp: number = 0;
+  @State surfaceWidthPx: number = 0;
+  @State surfaceHeightPx: number = 0;
+
+  // Dual-screen layout & control preferences
+  @State portraitLayoutMode: number = ScreenLayoutModeValue.AUTO;
+  @State landscapeLayoutMode: number = ScreenLayoutModeValue.AUTO;
+  @State swapScreen: boolean = false;
+  @State effectiveLayoutMode: number = ScreenLayoutModeValue.PORTRAIT_STACKED;
+  @State layoutMetrics: ScreenLayoutMetrics | null = null;
+  @State virtualPadOpacity: number = VIRTUAL_PAD_OPACITY_DEFAULT;
+  @State hapticFeedbackEnabled: boolean = true;
+  @State autoHidePadOnGamepad: boolean = true;
+  @State showFpsOverlay: boolean = true;
+
+  // In-game menu state (controls root focus isolation)
+  @State menuVisible: boolean = false;
+
+  private safeTopPx: number = 0;
+  private safeBottomPx: number = 0;
+  private safeLeftPx: number = 0;
+  private safeRightPx: number = 0;
 
   private gameId: string = '';
   private romUri: string = '';
@@ -94,20 +134,27 @@ struct EmulationPage {
   private pollTimerId: number = -1;
   private mainWindow: window.Window | null = null;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
+  private windowSizeHandler: ((size: window.Size) => void) | null = null;
   private pendingAutoLaunch: boolean = true;
   private isExiting: boolean = false;
   private hasPlayedMarked: boolean = false;
   private errorDialogOpen: boolean = false;
+  private activeScreenTouchFingerId: number = -1;
 
-  private readonly store: GameLibraryStore = GameLibraryStore.getInstance();
+  private readonly libraryStore: GameLibraryStore = GameLibraryStore.getInstance();
+  private readonly controlStore: ControlPreferencesStore = ControlPreferencesStore.getInstance();
 
   private vulkanCtrl: EmulationSurfaceController = new EmulationSurfaceController(
     'Vulkan',
     GraphicsBackendValue.VULKAN,
-    (backendId: number) => {
-      this.handleSurfaceReady(backendId);
+    (backendId: number, _surfaceId: string, width: number, height: number) => {
+      this.handleSurfaceReady(backendId, width, height);
+    },
+    (width: number, height: number) => {
+      this.handleSurfaceResized(width, height);
     },
     () => {
+      this.releaseBottomScreenTouch();
       this.refreshStats();
     }
   );
@@ -115,17 +162,20 @@ struct EmulationPage {
   private glesCtrl: EmulationSurfaceController = new EmulationSurfaceController(
     'GLES3.2',
     GraphicsBackendValue.GLES,
-    (backendId: number) => {
-      this.handleSurfaceReady(backendId);
+    (backendId: number, _surfaceId: string, width: number, height: number) => {
+      this.handleSurfaceReady(backendId, width, height);
+    },
+    (width: number, height: number) => {
+      this.handleSurfaceResized(width, height);
     },
     () => {
+      this.releaseBottomScreenTouch();
       this.refreshStats();
     }
   );
 
   aboutToAppear(): void {
     this.readRouteParams();
-    // Default to Vulkan (2) when entering EmulationPage
     try {
       azaharNapi.setGraphicsBackend(GraphicsBackendValue.VULKAN);
       this.activeBackend = GraphicsBackendValue.VULKAN;
@@ -134,20 +184,37 @@ struct EmulationPage {
       hilog.warn(DOMAIN, TAG, 'Init backend/audio state failed: %{public}s', JSON.stringify(err));
     }
 
-    this.enterImmersiveMode();
+    this.loadControlPreferences();
+    this.enterImmersiveAndRotationMode();
     this.startStatsPolling();
+  }
+
+  onPageShow(): void {
+    if (!this.menuVisible) {
+      this.requestRootFocus();
+    }
   }
 
   aboutToDisappear(): void {
     this.stopStatsPolling();
+    this.releaseBottomScreenTouch();
+    try {
+      azaharNapi.resetAllInputs();
+    } catch {
+      // Ignore input reset failure during teardown
+    }
     if (!this.isExiting) {
       this.stopEmulationSafely();
     }
-    this.restoreSystemBars();
+    this.restoreWindowAndOrientation();
   }
 
   onBackPress(): boolean {
-    this.safeExit();
+    if (this.menuVisible) {
+      this.closeMenuAndResume();
+      return true;
+    }
+    this.openMenuAndPause();
     return true;
   }
 
@@ -176,7 +243,25 @@ struct EmulationPage {
     }
   }
 
-  private enterImmersiveMode(): void {
+  private async loadControlPreferences(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = this.getAbilityContext();
+    if (ctx === null) {
+      return;
+    }
+    const prefs: ControlPreferences = await this.controlStore.init(ctx);
+    this.portraitLayoutMode = prefs.portraitLayoutMode;
+    this.landscapeLayoutMode = prefs.landscapeLayoutMode;
+    this.swapScreen = prefs.swapScreen;
+    this.virtualPadOpacity = prefs.virtualPadOpacity;
+    this.hapticFeedbackEnabled = prefs.hapticFeedbackEnabled;
+    this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
+    this.showFpsOverlay = prefs.showFpsOverlay;
+
+    this.controlStore.replayGamepadMappingToNative();
+    this.applyScreenLayoutToNative();
+  }
+
+  private enterImmersiveAndRotationMode(): void {
     const ctx: common.UIAbilityContext | null = this.getAbilityContext();
     if (ctx === null) {
       return;
@@ -189,7 +274,31 @@ struct EmulationPage {
       } catch (err) {
         hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen/SystemBar failed: %{public}s', JSON.stringify(err));
       }
+
+      // Allow dynamic portrait/landscape rotation while respecting system rotation lock
+      try {
+        win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_UNSPECIFIED).catch(() => {
+          try {
+            win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_RESTRICTED).catch(() => {});
+          } catch {
+            // Ignore fallback orientation failure
+          }
+        });
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'setPreferredOrientation failed: %{public}s', JSON.stringify(err));
+      }
+
+      try {
+        const props: window.WindowProperties = win.getWindowProperties();
+        if (props.windowRect.width > 0 && props.windowRect.height > 0) {
+          this.isLandscape = props.windowRect.width > props.windowRect.height;
+        }
+      } catch {
+        // Ignore window properties read failure
+      }
+
       this.updateAvoidInsets(win);
+
       this.avoidAreaHandler = (options: window.AvoidAreaOptions) => {
         if (options.type === window.AvoidAreaType.TYPE_CUTOUT ||
           options.type === window.AvoidAreaType.TYPE_SYSTEM ||
@@ -198,26 +307,47 @@ struct EmulationPage {
         }
       };
       win.on('avoidAreaChange', this.avoidAreaHandler);
+
+      this.windowSizeHandler = (size: window.Size) => {
+        if (size.width > 0 && size.height > 0) {
+          this.isLandscape = size.width > size.height;
+          this.updateAvoidInsets(win);
+        }
+      };
+      win.on('windowSizeChange', this.windowSizeHandler);
     }).catch((err: Object) => {
       hilog.warn(DOMAIN, TAG, 'getLastWindow failed: %{public}s', JSON.stringify(err));
     });
   }
 
-  private restoreSystemBars(): void {
+  private restoreWindowAndOrientation(): void {
     if (this.mainWindow !== null) {
       if (this.avoidAreaHandler !== null) {
         try {
           this.mainWindow.off('avoidAreaChange', this.avoidAreaHandler);
         } catch {
-          // Ignore error
+          // Ignore
         }
         this.avoidAreaHandler = null;
+      }
+      if (this.windowSizeHandler !== null) {
+        try {
+          this.mainWindow.off('windowSizeChange', this.windowSizeHandler);
+        } catch {
+          // Ignore
+        }
+        this.windowSizeHandler = null;
+      }
+      try {
+        this.mainWindow.setPreferredOrientation(window.Orientation.UNSPECIFIED).catch(() => {});
+      } catch {
+        // Ignore
       }
       try {
         this.mainWindow.setWindowSystemBarEnable(['status', 'navigation']);
         this.mainWindow.setWindowLayoutFullScreen(false);
       } catch {
-        // Ignore error
+        // Ignore
       }
       this.mainWindow = null;
     }
@@ -229,16 +359,203 @@ struct EmulationPage {
       const cutout: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const nav: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       const sys: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-      const topPx: number = Math.max(cutout.topRect.height, sys.topRect.height > 0 ? Math.min(cutout.topRect.height, sys.topRect.height) : 0);
-      const bottomPx: number = nav.bottomRect.height;
-      const sidePx: number = Math.max(cutout.leftRect.width, cutout.rightRect.width);
-      this.topAvoidVp = Math.max(8, uiCtx.px2vp(topPx));
-      this.bottomAvoidVp = Math.max(6, uiCtx.px2vp(bottomPx));
-      this.sideAvoidVp = Math.max(12, uiCtx.px2vp(sidePx));
+
+      const cutoutTopPx: number = cutout.topRect.height > 0
+        ? (cutout.topRect.top + cutout.topRect.height)
+        : 0;
+      const cutoutBottomPx: number = cutout.bottomRect.height > 0 ? cutout.bottomRect.height : 0;
+      const cutoutLeftPx: number = cutout.leftRect.width > 0
+        ? (cutout.leftRect.left + cutout.leftRect.width)
+        : 0;
+      const cutoutRightPx: number = cutout.rightRect.width > 0 ? cutout.rightRect.width : 0;
+
+      // In immersive mode system bar is hidden; still protect against top/side cutouts and bottom gesture pill
+      const topPx: number = Math.max(cutoutTopPx, sys.topRect.height > 0 && cutoutTopPx === 0 ? 0 : cutoutTopPx);
+      const bottomPx: number = Math.max(cutoutBottomPx, nav.bottomRect.height);
+      const leftPx: number = Math.max(cutoutLeftPx, nav.leftRect.width);
+      const rightPx: number = Math.max(cutoutRightPx, nav.rightRect.width);
+
+      this.safeTopPx = Math.max(0, Math.round(topPx));
+      this.safeBottomPx = Math.max(0, Math.round(bottomPx));
+      this.safeLeftPx = Math.max(0, Math.round(leftPx));
+      this.safeRightPx = Math.max(0, Math.round(rightPx));
+
+      this.topAvoidVp = Math.max(8, uiCtx.px2vp(this.safeTopPx));
+      this.bottomAvoidVp = Math.max(8, uiCtx.px2vp(this.safeBottomPx));
+      this.leftAvoidVp = Math.max(10, uiCtx.px2vp(this.safeLeftPx));
+      this.rightAvoidVp = Math.max(10, uiCtx.px2vp(this.safeRightPx));
+
+      this.applyScreenLayoutToNative();
     } catch {
+      this.safeTopPx = 0;
+      this.safeBottomPx = 0;
+      this.safeLeftPx = 0;
+      this.safeRightPx = 0;
       this.topAvoidVp = 12;
       this.bottomAvoidVp = 8;
-      this.sideAvoidVp = 12;
+      this.leftAvoidVp = 12;
+      this.rightAvoidVp = 12;
+    }
+  }
+
+  private getCurrentDesiredLayoutMode(): number {
+    return this.isLandscape ? this.landscapeLayoutMode : this.portraitLayoutMode;
+  }
+
+  private applyScreenLayoutToNative(): void {
+    try {
+      const mode: number = this.getCurrentDesiredLayoutMode();
+      const metrics: ScreenLayoutMetrics = azaharNapi.setScreenLayout(
+        mode,
+        this.swapScreen,
+        this.safeTopPx,
+        this.safeBottomPx,
+        this.safeLeftPx,
+        this.safeRightPx
+      );
+      this.layoutMetrics = metrics;
+      this.effectiveLayoutMode = metrics.effectiveMode;
+      if (metrics.surfaceWidth > 0 && metrics.surfaceHeight > 0) {
+        this.surfaceWidthPx = metrics.surfaceWidth;
+        this.surfaceHeightPx = metrics.surfaceHeight;
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setScreenLayout failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private handleSwapScreenToggle(): void {
+    this.swapScreen = !this.swapScreen;
+    this.releaseBottomScreenTouch();
+    this.applyScreenLayoutToNative();
+    this.controlStore.setSwapScreen(this.swapScreen).catch(() => {});
+  }
+
+  private requestRootFocus(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('azahar_emu_root');
+    } catch {
+      // Ignore focus request errors before mount
+    }
+  }
+
+  /**
+   * Complete physical gamepad focus isolation:
+   * While the in-game menu is closed, consume all gamepad D-Pad and button KeyEvents
+   * at the root container before ArkUI focus traversal or back-navigation can act on them.
+   * Game Controller Kit in C++ continues receiving physical gamepad input directly.
+   */
+  private handleRootKeyEvent(event: KeyEvent): boolean {
+    if (!this.menuVisible && isGamepadKeyCode(event.keyCode)) {
+      event.stopPropagation();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Converts XComponent-local vp touch coordinates to exact XComponent physical pixel (px)
+   * coordinates matching `ScreenLayoutMetrics.bottomScreen` in C++.
+   */
+  private mapLocalVpToSurfacePx(localX: number, localY: number): [number, number] {
+    const surfW: number = this.surfaceWidthPx > 0
+      ? this.surfaceWidthPx
+      : (this.layoutMetrics !== null ? this.layoutMetrics.surfaceWidth : 0);
+    const surfH: number = this.surfaceHeightPx > 0
+      ? this.surfaceHeightPx
+      : (this.layoutMetrics !== null ? this.layoutMetrics.surfaceHeight : 0);
+
+    if (this.componentWidthVp > 0 && this.componentHeightVp > 0 && surfW > 0 && surfH > 0) {
+      const px: number = (localX * surfW) / this.componentWidthVp;
+      const py: number = (localY * surfH) / this.componentHeightVp;
+      return [px, py];
+    }
+
+    try {
+      const uiCtx = this.getUIContext();
+      return [uiCtx.vp2px(localX), uiCtx.vp2px(localY)];
+    } catch {
+      return [localX, localY];
+    }
+  }
+
+  private findTouchById(touches: TouchObject[], id: number): TouchObject | null {
+    for (let i: number = 0; i < touches.length; i++) {
+      if (touches[i].id === id) {
+        return touches[i];
+      }
+    }
+    return null;
+  }
+
+  private handleViewportTouch(event: TouchEvent): void {
+    if (this.menuVisible || this.isExiting || !this.isActiveSession() || this.isPaused()) {
+      this.releaseBottomScreenTouch();
+      return;
+    }
+
+    const type: TouchType = event.type;
+    if (type === TouchType.Down) {
+      if (this.activeScreenTouchFingerId >= 0) {
+        return;
+      }
+      const candidates: TouchObject[] =
+        (event.changedTouches !== undefined && event.changedTouches.length > 0)
+          ? event.changedTouches
+          : event.touches;
+      for (let i: number = 0; i < candidates.length; i++) {
+        const pt: TouchObject = candidates[i];
+        const mapped: [number, number] = this.mapLocalVpToSurfacePx(pt.x, pt.y);
+        const hit: boolean = azaharNapi.touchDown(mapped[0], mapped[1]);
+        if (hit) {
+          this.activeScreenTouchFingerId = pt.id;
+          break;
+        }
+      }
+      return;
+    }
+
+    if (type === TouchType.Move) {
+      if (this.activeScreenTouchFingerId < 0) {
+        return;
+      }
+      const activePt: TouchObject | null = this.findTouchById(
+        event.touches,
+        this.activeScreenTouchFingerId
+      );
+      if (activePt !== null) {
+        const mapped: [number, number] = this.mapLocalVpToSurfacePx(activePt.x, activePt.y);
+        azaharNapi.touchMove(mapped[0], mapped[1]);
+      }
+      return;
+    }
+
+    if (type === TouchType.Up || type === TouchType.Cancel) {
+      if (this.activeScreenTouchFingerId < 0) {
+        return;
+      }
+      if (type === TouchType.Cancel) {
+        this.releaseBottomScreenTouch();
+        return;
+      }
+      const lifted: TouchObject | null =
+        (event.changedTouches !== undefined && event.changedTouches.length > 0)
+          ? this.findTouchById(event.changedTouches, this.activeScreenTouchFingerId)
+          : null;
+      if (lifted !== null || this.findTouchById(event.touches, this.activeScreenTouchFingerId) === null) {
+        this.releaseBottomScreenTouch();
+      }
+    }
+  }
+
+  private releaseBottomScreenTouch(): void {
+    if (this.activeScreenTouchFingerId >= 0) {
+      this.activeScreenTouchFingerId = -1;
+      try {
+        azaharNapi.touchUp();
+      } catch {
+        // Ignore touchUp failure during teardown
+      }
     }
   }
 
@@ -266,20 +583,37 @@ struct EmulationPage {
       this.gameFps = stats.gameFps;
       this.emulationSpeed = stats.emulationSpeed;
       this.statusText = stats.statusText;
+      if (stats.surfaceWidth > 0 && stats.surfaceHeight > 0) {
+        this.surfaceWidthPx = stats.surfaceWidth;
+        this.surfaceHeightPx = stats.surfaceHeight;
+      }
     } catch {
       // Ignore stats error during teardown
     }
   }
 
-  private handleSurfaceReady(backendId: number): void {
+  private handleSurfaceReady(backendId: number, width: number, height: number): void {
     if (this.isExiting || backendId !== this.activeBackend) {
       return;
     }
+    this.surfaceWidthPx = width;
+    this.surfaceHeightPx = height;
+    this.isLandscape = width > height;
+    this.applyScreenLayoutToNative();
     this.refreshStats();
     if (this.pendingAutoLaunch) {
       this.pendingAutoLaunch = false;
       this.launchCurrentRom();
     }
+  }
+
+  private handleSurfaceResized(width: number, height: number): void {
+    this.surfaceWidthPx = width;
+    this.surfaceHeightPx = height;
+    this.isLandscape = width > height;
+    this.releaseBottomScreenTouch();
+    this.applyScreenLayoutToNative();
+    this.refreshStats();
   }
 
   private async launchCurrentRom(): Promise<void> {
@@ -314,13 +648,12 @@ struct EmulationPage {
       );
       if (!opened.ok || opened.file === null) {
         if (this.gameId.length > 0 && opened.uriPermissionExpired) {
-          await this.store.markUriInvalid(this.gameId, true);
+          await this.libraryStore.markUriInvalid(this.gameId, true);
         }
         this.showLaunchErrorDialog(opened.errorCode, opened.errorMessage);
         return;
       }
       try {
-        // CoreRunner::StartWithFd duplicates fd internally via dup(fd); safe to close right after return
         launchRes = azaharNapi.startEmulationFd(opened.fd, this.romFileName);
       } finally {
         try {
@@ -331,10 +664,11 @@ struct EmulationPage {
       }
     }
 
+    this.applyScreenLayoutToNative();
     this.refreshStats();
     if (!launchRes.ok) {
       if (this.gameId.length > 0 && isUriAccessErrorCode(launchRes.code) && !this.isSandbox) {
-        await this.store.markUriInvalid(this.gameId, true);
+        await this.libraryStore.markUriInvalid(this.gameId, true);
       }
       this.showLaunchErrorDialog(launchRes.code, launchRes.message);
       return;
@@ -342,51 +676,35 @@ struct EmulationPage {
 
     if (!this.hasPlayedMarked && this.gameId.length > 0) {
       this.hasPlayedMarked = true;
-      await this.store.markPlayed(this.gameId);
+      await this.libraryStore.markPlayed(this.gameId);
     }
   }
 
-  private handleTogglePause(): void {
-    if (this.runnerState === EmulationStateValue.RUNNING) {
-      azaharNapi.pauseEmulation();
-    } else if (this.runnerState === EmulationStateValue.PAUSED) {
-      azaharNapi.resumeEmulation();
+  private openMenuAndPause(): void {
+    this.releaseBottomScreenTouch();
+    try {
+      azaharNapi.resetAllInputs();
+      if (this.runnerState === EmulationStateValue.RUNNING) {
+        azaharNapi.pauseEmulation();
+      }
+    } catch {
+      // Ignore pause error
     }
     this.refreshStats();
+    this.menuVisible = true;
   }
 
-  private async handleRestart(): Promise<void> {
-    if (this.isLaunching || this.isExiting || this.runnerState === EmulationStateValue.STOPPING) {
-      return;
-    }
-    this.isLaunching = true;
+  private closeMenuAndResume(): void {
+    this.menuVisible = false;
     try {
-      // CoreRunner::Restart() preserves active_owned_fd_ (fd:// dup) and IOFile seeks to 0 on reopen
-      const res: LaunchResult = azaharNapi.restartEmulation();
-      if (res.ok) {
-        this.refreshStats();
-        this.showToast('已重启模拟');
-        return;
+      if (this.runnerState === EmulationStateValue.PAUSED) {
+        azaharNapi.resumeEmulation();
       }
-      // Fallback: if session fd is unavailable, reopen URI cleanly and restart via startEmulationFd
-      if (res.code === LaunchErrorCodeValue.BUSY_OR_INVALID_STATE ||
-        res.code === LaunchErrorCodeValue.INVALID_FD) {
-        azaharNapi.stopEmulation();
-        await this.launchCurrentRomInner();
-        return;
-      }
-      this.showLaunchErrorDialog(res.code, res.message);
-    } finally {
-      this.isLaunching = false;
-      this.refreshStats();
+    } catch {
+      // Ignore resume error
     }
-  }
-
-  private handleToggleMute(): void {
-    const nextMuted: boolean = !this.isMuted;
-    azaharNapi.setAudioMuted(nextMuted);
-    this.isMuted = azaharNapi.isAudioMuted();
-    this.showToast(this.isMuted ? '已静音' : '已恢复音频');
+    this.refreshStats();
+    this.requestRootFocus();
   }
 
   private handleSwitchBackend(targetBackend: number): void {
@@ -397,16 +715,18 @@ struct EmulationPage {
     }
     hilog.info(DOMAIN, TAG, 'Switching backend to %{public}s (recreating XComponent Surface)',
       getBackendShortLabel(targetBackend));
+    this.menuVisible = false;
+    this.releaseBottomScreenTouch();
     this.stopEmulationSafely();
     this.pendingAutoLaunch = true;
     azaharNapi.setGraphicsBackend(targetBackend);
-    // Changing activeBackend recreates the XComponent Surface cleanly to avoid BufferQueue residue
     this.activeBackend = targetBackend;
     this.statusText = `正在切换至 ${getBackendShortLabel(targetBackend)}...`;
   }
 
   private stopEmulationSafely(): void {
     try {
+      azaharNapi.resetAllInputs();
       azaharNapi.stopEmulation();
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Error stopping emulation: %{public}s', JSON.stringify(err));
@@ -418,25 +738,19 @@ struct EmulationPage {
       return;
     }
     this.isExiting = true;
+    this.menuVisible = false;
     this.pendingAutoLaunch = false;
+    this.releaseBottomScreenTouch();
     this.stopStatsPolling();
     this.stopEmulationSafely();
-    this.restoreSystemBars();
+    if (this.gameId.length > 0) {
+      this.libraryStore.markPlayed(this.gameId).catch(() => {});
+    }
+    this.restoreWindowAndOrientation();
     try {
       this.getUIContext().getRouter().back();
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Router back failed: %{public}s', JSON.stringify(err));
-    }
-  }
-
-  private showToast(message: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({
-        message: message,
-        duration: 1800,
-      });
-    } catch {
-      // Ignore
     }
   }
 
@@ -507,183 +821,98 @@ struct EmulationPage {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Top }) {
-      // Fullscreen dual-backend XComponent viewport (recreates Surface on backend switch)
-      if (this.activeBackend === GraphicsBackendValue.VULKAN) {
-        XComponent({
-          type: XComponentType.SURFACE,
-          controller: this.vulkanCtrl,
-        })
-          .id('azahar_emu_xcomponent_vk')
-          .width('100%')
-          .height('100%')
-      } else {
-        XComponent({
-          type: XComponentType.SURFACE,
-          controller: this.glesCtrl,
-        })
-          .id('azahar_emu_xcomponent_gles')
-          .width('100%')
-          .height('100%')
-      }
-
-      // Collapsible Top Verification Toolbar
-      Column({ space: 6 }) {
-        if (this.toolbarExpanded) {
-          Column({ space: 8 }) {
-            // Row 1: Safe exit, game title, collapse toggle
-            Row({ space: 8 }) {
-              Button('退出')
-                .type(ButtonType.Capsule)
-                .height(30)
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Color.White)
-                .backgroundColor('#55E84026')
-                .onClick(() => {
-                  this.safeExit();
-                })
-
-              Text(this.gameTitle)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Color.White)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-
-              Button('收起 ▲')
-                .type(ButtonType.Capsule)
-                .height(28)
-                .fontSize(11)
-                .fontColor('#CCFFFFFF')
-                .backgroundColor('#33FFFFFF')
-                .onClick(() => {
-                  this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
-                    this.toolbarExpanded = false;
-                  });
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            // Row 2: Live telemetry status strip
-            Row({ space: 8 }) {
-              Text(getBackendShortLabel(this.activeBackend))
-                .fontSize(10)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
-                .backgroundColor('#55317AF7')
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(4)
-
-              Text(`Game ${this.gameFps.toFixed(1)} · Sys ${this.systemFps.toFixed(1)} FPS`)
-                .fontSize(11)
-                .fontColor('#E5FFFFFF')
-
-              Text(`${this.emulationSpeed.toFixed(0)}%`)
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#7DD3FC')
-
-              Blank()
-
-              Text(this.isLaunching ? '加载中...' : (this.isPaused() ? '已暂停' : (this.isActiveSession() ? '运行中' : '空闲')))
-                .fontSize(11)
-                .fontColor('#B3FFFFFF')
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            // Row 3: Phase 2 controls (Pause/Resume, Restart, Mute, Backend switch)
-            Row({ space: 6 }) {
-              Button(this.isPaused() ? '继续' : '暂停')
-                .type(ButtonType.Capsule)
-                .height(30)
-                .fontSize(12)
-                .fontColor(Color.White)
-                .backgroundColor(this.isPaused() ? '#66317AF7' : '#33FFFFFF')
-                .enabled(this.isActiveSession() && !this.isLaunching)
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.handleTogglePause();
-                })
-
-              Button('重启')
-                .type(ButtonType.Capsule)
-                .height(30)
-                .fontSize(12)
-                .fontColor(Color.White)
-                .backgroundColor('#33FFFFFF')
-                .enabled(!this.isLaunching && this.runnerState !== EmulationStateValue.STOPPING)
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.handleRestart();
-                })
-
-              Button(this.isMuted ? '已静音' : '音频开')
-                .type(ButtonType.Capsule)
-                .height(30)
-                .fontSize(12)
-                .fontColor(Color.White)
-                .backgroundColor(this.isMuted ? '#55D97706' : '#33FFFFFF')
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.handleToggleMute();
-                })
-
-              Button(this.activeBackend === GraphicsBackendValue.VULKAN ? '切 GLES' : '切 VK')
-                .type(ButtonType.Capsule)
-                .height(30)
-                .fontSize(12)
-                .fontColor(Color.White)
-                .backgroundColor('#44317AF7')
-                .enabled(!this.isLaunching && this.runnerState !== EmulationStateValue.STOPPING)
-                .layoutWeight(1)
-                .onClick(() => {
-                  const target: number = this.activeBackend === GraphicsBackendValue.VULKAN
-                    ? GraphicsBackendValue.GLES
-                    : GraphicsBackendValue.VULKAN;
-                  this.handleSwitchBackend(target);
-                })
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-          .borderRadius(14)
-          .backgroundColor('#B314161A')
-        } else {
-          // Collapsed compact pill showing FPS & backend
-          Row({ space: 8 }) {
-            Text(`${getBackendShortLabel(this.activeBackend)} · ${this.gameFps.toFixed(0)} FPS · ${this.emulationSpeed.toFixed(0)}%`)
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#E5FFFFFF')
-            Text('▼ 工具栏')
-              .fontSize(11)
-              .fontColor('#B3FFFFFF')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(16)
-          .backgroundColor('#8C14161A')
-          .onClick(() => {
-            this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
-              this.toolbarExpanded = true;
-            });
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Fullscreen dual-backend XComponent viewport with accurate bottom-screen touch mapping
+      Stack() {
+        if (this.activeBackend === GraphicsBackendValue.VULKAN) {
+          XComponent({
+            type: XComponentType.SURFACE,
+            controller: this.vulkanCtrl,
           })
+            .id('azahar_emu_xcomponent_vk')
+            .width('100%')
+            .height('100%')
+            .focusable(false)
+        } else {
+          XComponent({
+            type: XComponentType.SURFACE,
+            controller: this.glesCtrl,
+          })
+            .id('azahar_emu_xcomponent_gles')
+            .width('100%')
+            .height('100%')
+            .focusable(false)
         }
       }
       .width('100%')
-      .padding({
-        left: this.sideAvoidVp,
-        right: this.sideAvoidVp,
-        top: this.topAvoidVp,
+      .height('100%')
+      .focusable(false)
+      .onAreaChange((_oldVal: Area, newVal: Area) => {
+        const w: number = Number(newVal.width);
+        const h: number = Number(newVal.height);
+        if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+          const prevLandscape: boolean = this.isLandscape;
+          this.componentWidthVp = w;
+          this.componentHeightVp = h;
+          this.isLandscape = w > h;
+          if (prevLandscape !== this.isLandscape) {
+            this.applyScreenLayoutToNative();
+          }
+        }
       })
-      .alignItems(HorizontalAlign.Center)
+      .onTouch((event: TouchEvent) => {
+        this.handleViewportTouch(event);
+      })
+
+      // Top-right non-intrusive floating controls (menu trigger + single-screen swap button)
+      Row({ space: 8 }) {
+        if (this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
+          Button(this.swapScreen ? '切上屏' : '切下屏')
+            .type(ButtonType.Capsule)
+            .height(34)
+            .padding({ left: 12, right: 12 })
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+            .backgroundColor('#8814161A')
+            .border({ width: 1, color: '#33FFFFFF' })
+            .focusable(false)
+            .accessibilityText('切换主副屏幕')
+            .onClick(() => {
+              this.handleSwapScreenToggle();
+            })
+        }
+
+        Button({ type: ButtonType.Circle }) {
+          Text('☰')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#F2FFFFFF')
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor('#8814161A')
+        .border({ width: 1, color: '#33FFFFFF' })
+        .focusable(false)
+        .accessibilityText('打开游戏菜单')
+        .onClick(() => {
+          this.openMenuAndPause();
+        })
+      }
+      .position({ right: this.rightAvoidVp, top: this.topAvoidVp })
+      .focusable(false)
     }
+    .id('azahar_emu_root')
     .width('100%')
     .height('100%')
     .backgroundColor(Color.Black)
+    .focusable(true)
+    .defaultFocus(true)
+    .onKeyPreIme((event: KeyEvent): boolean => this.handleRootKeyEvent(event))
+    .onKeyEventDispatch((event: KeyEvent): boolean => this.handleRootKeyEvent(event))
+    .onKeyEvent((event: KeyEvent): boolean => this.handleRootKeyEvent(event))
+    .onFocusAxisEvent((_event: FocusAxisEvent): void => {
+      // Swallow joystick focus-axis navigation during active emulation
+    })
   }
 }
