@@ -73,7 +73,7 @@ std::string TrimWhitespaceAndLines(const std::string& raw, bool single_line) {
         if (ch == '\0') {
             break;
         }
-        if (ch == '\r' || ch == '\n' || ch == '\t') {
+        if (ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t' || ch == '\v' || ch == '\f') {
             if (single_line) {
                 if (!out.empty() && !prev_space) {
                     out.push_back(' ');
@@ -82,6 +82,9 @@ std::string TrimWhitespaceAndLines(const std::string& raw, bool single_line) {
             } else if (ch == '\n') {
                 out.push_back('\n');
                 prev_space = false;
+            } else if (ch == ' ') {
+                out.push_back(' ');
+                prev_space = true;
             }
             continue;
         }
@@ -90,7 +93,7 @@ std::string TrimWhitespaceAndLines(const std::string& raw, bool single_line) {
             continue;
         }
         out.push_back(ch);
-        prev_space = (ch == ' ');
+        prev_space = false;
     }
     while (!out.empty() && (out.front() == ' ' || out.front() == '\n')) {
         out.erase(out.begin());
@@ -126,9 +129,9 @@ void ExtractLocalizedSmdhStrings(const Loader::SMDH& smdh, std::string& out_titl
         if (idx >= smdh.titles.size()) {
             return false;
         }
-        std::string short_t = ExtractUtf16Field(smdh.titles[idx].short_title);
         std::string long_t = ExtractUtf16Field(smdh.titles[idx].long_title);
-        std::string chosen = !short_t.empty() ? short_t : long_t;
+        std::string short_t = ExtractUtf16Field(smdh.titles[idx].short_title);
+        std::string chosen = !long_t.empty() ? long_t : short_t;
         if (chosen.empty()) {
             return false;
         }
