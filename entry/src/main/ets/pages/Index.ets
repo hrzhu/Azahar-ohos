@@ -191,6 +191,7 @@ struct Index {
         alignment: DialogAlignment.Center,
         confirm: {
           value: '知道了',
+          fontColor: $r('app.color.azahar_accent'),
           action: () => {},
         },
       });
@@ -914,6 +915,7 @@ struct Index {
       height: SheetSize.MEDIUM,
       showClose: true,
       dragBar: true,
+      backgroundColor: $r('app.color.azahar_page_bg'),
     })
   }
 }

@@ -2,6 +2,7 @@
   "src": [
     "pages/Index",
     "pages/EmulationPage",
-    "pages/SettingsPage"
+    "pages/SettingsPage",
+    "pages/AboutPage"
   ]
 }

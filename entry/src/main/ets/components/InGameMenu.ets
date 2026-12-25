@@ -527,7 +527,9 @@ export struct InGameMenu {
                   style: SliderStyle.OutSet,
                 })
                   .width('100%')
+                  .blockColor($r('app.color.azahar_accent'))
                   .selectedColor($r('app.color.azahar_accent'))
+                  .trackColor($r('app.color.azahar_input_bg'))
                   .onChange((value: number) => {
                     this.onChangePadOpacity(value / 100);
                   })
