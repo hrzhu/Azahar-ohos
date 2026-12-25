@@ -15,7 +15,9 @@
 #include <native_window/external_window.h>
 #include <rawfile/raw_file_manager.h>
 
+#include "core_host/ohos_window.h"
 #include "core_host/rom_loader_info.h"
+#include "input/ohos_input.h"
 
 namespace AzaharOhos {
 
@@ -103,6 +105,21 @@ public:
     void OnAppBackground();
     void OnAppForeground();
 
+    /// Virtual input, simulated blow & bottom-screen touch controls (thread-safe)
+    void SetVirtualButton(Button3DS button, bool pressed);
+    void SetVirtualAnalog(Analog3DS analog, float x, float y);
+    void SetMicBlowing(bool active);
+    void ResetAllInputs();
+    bool TouchDown(float x, float y);
+    bool TouchMove(float x, float y);
+    void TouchUp();
+
+    /// Dual-screen layout & safe-area controls (thread-safe hot update)
+    ScreenLayoutMetrics SetScreenLayout(ScreenLayoutMode mode, bool swap_screen,
+                                        const SafeAreaInsets& safe_area);
+    ScreenLayoutMetrics SetSafeAreaInsets(const SafeAreaInsets& safe_area);
+    ScreenLayoutMetrics GetScreenLayoutMetrics() const;
+
     RuntimeStats GetRuntimeStats() const;
 
 private:
@@ -118,6 +135,7 @@ private:
     bool IsPauseRequested() const noexcept;
 
     void ApplyCoreSettings(GraphicsBackend backend);
+    void UpdateCachedLayoutLocked();
     void EmulationThreadMain(std::string rom_source, std::string display_name,
                              GraphicsBackend backend);
     void PresentThreadMain();
@@ -155,6 +173,9 @@ private:
     std::string active_surface_id_;
     int32_t surface_width_{0};
     int32_t surface_height_{0};
+    ScreenLayoutConfig layout_config_{};
+    Layout::FramebufferLayout cached_layout_{};
+    ScreenLayoutMode cached_effective_mode_{ScreenLayoutMode::PortraitStacked};
 
     std::atomic<GraphicsBackend> selected_backend_{GraphicsBackend::Vulkan};
     std::atomic<RunnerState> state_{RunnerState::Idle};

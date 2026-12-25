@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 
@@ -20,9 +21,61 @@ class System;
 
 namespace AzaharOhos {
 
+/// Dual-screen mobile layout presets (PRD FR-04)
+enum class ScreenLayoutMode : int32_t {
+    Auto = 0,                  ///< Portrait -> PortraitStacked; Landscape -> LandscapeSideBySide
+    PortraitStacked = 1,       ///< Top & bottom screens stacked vertically inside safe area
+    LandscapeSideBySide = 2,   ///< Large primary screen + smaller secondary screen side-by-side
+    LandscapeSingleScreen = 3, ///< Single focused screen (use swapScreen to toggle top/bottom)
+};
+
+struct SafeAreaInsets {
+    int32_t top{0};
+    int32_t bottom{0};
+    int32_t left{0};
+    int32_t right{0};
+};
+
+struct ScreenLayoutConfig {
+    ScreenLayoutMode mode{ScreenLayoutMode::Auto};
+    bool swap_screen{false};
+    SafeAreaInsets safe_area{};
+};
+
+struct ScreenRectMetrics {
+    int32_t left{0};
+    int32_t top{0};
+    int32_t width{0};
+    int32_t height{0};
+    bool visible{false};
+};
+
+struct ScreenLayoutMetrics {
+    int32_t surface_width{0};
+    int32_t surface_height{0};
+    int32_t layout_mode{static_cast<int32_t>(ScreenLayoutMode::Auto)};
+    int32_t effective_mode{static_cast<int32_t>(ScreenLayoutMode::PortraitStacked)};
+    bool swap_screen{false};
+    SafeAreaInsets safe_area{};
+    ScreenRectMetrics top_screen{};
+    ScreenRectMetrics bottom_screen{};
+};
+
+/// Computes pixel-accurate 3DS dual-screen FramebufferLayout inside the safe area of an XComponent
+Layout::FramebufferLayout ComputeOhosFramebufferLayout(int32_t surface_width,
+                                                       int32_t surface_height,
+                                                       const ScreenLayoutConfig& config,
+                                                       ScreenLayoutMode* out_effective_mode = nullptr);
+
+/// Converts a FramebufferLayout and config into ArkTS-facing pixel metrics
+ScreenLayoutMetrics BuildScreenLayoutMetrics(const Layout::FramebufferLayout& layout,
+                                             const ScreenLayoutConfig& config,
+                                             ScreenLayoutMode effective_mode);
+
 class EmuWindow_OHOS : public Frontend::EmuWindow {
 public:
-    EmuWindow_OHOS(OHNativeWindow* surface, int width, int height);
+    EmuWindow_OHOS(OHNativeWindow* surface, int width, int height,
+                   const ScreenLayoutConfig& initial_layout);
     ~EmuWindow_OHOS() override;
 
     virtual bool IsValid() const {
@@ -30,7 +83,14 @@ public:
     }
 
     /// Updates surface handle and/or pixel dimensions from UI thread (caller holds surface_mutex)
-    bool OnSurfaceChanged(OHNativeWindow* surface, int width, int height);
+    bool OnSurfaceChanged(OHNativeWindow* surface, int width, int height,
+                          const ScreenLayoutConfig& layout_config);
+
+    /// Thread-safe runtime layout preset / safe-area update (never tears active draw)
+    void SetLayoutConfig(const ScreenLayoutConfig& layout_config, bool apply_immediately);
+
+    /// Returns the latest computed FramebufferLayout (thread-safe snapshot)
+    Layout::FramebufferLayout GetLatestLayoutSnapshot() const;
 
     void MakeCurrent() override;
     void DoneCurrent() override;
@@ -43,7 +103,9 @@ public:
     virtual void StopPresenting() {}
 
 protected:
-    void UpdateFramebufferSize(int width, int height);
+    void RecomputeLayout(int width, int height, const ScreenLayoutConfig& config,
+                         bool apply_immediately);
+    void CommitPendingLayout();
     void ReleaseHostWindow();
 
     OHNativeWindow* host_window{nullptr};
@@ -53,12 +115,18 @@ protected:
     int window_width{800};
     int window_height{960};
 
+    mutable std::mutex layout_mutex_;
+    ScreenLayoutConfig layout_config_{};
+    Layout::FramebufferLayout pending_layout_{};
+    std::atomic<bool> layout_dirty_{false};
+
     std::unique_ptr<Frontend::GraphicsContext> core_context;
 };
 
 class EmuWindow_OHOS_Vulkan final : public EmuWindow_OHOS {
 public:
-    EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width, int height);
+    EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width, int height,
+                          const ScreenLayoutConfig& initial_layout);
     ~EmuWindow_OHOS_Vulkan() override = default;
 
     bool IsValid() const override {
@@ -74,7 +142,8 @@ private:
 
 class EmuWindow_OHOS_GLES final : public EmuWindow_OHOS {
 public:
-    EmuWindow_OHOS_GLES(Core::System& system, OHNativeWindow* surface, int width, int height);
+    EmuWindow_OHOS_GLES(Core::System& system, OHNativeWindow* surface, int width, int height,
+                        const ScreenLayoutConfig& initial_layout);
     ~EmuWindow_OHOS_GLES() override;
 
     bool IsGLES() override {

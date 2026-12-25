@@ -34,6 +34,7 @@
 #include "core/loader/loader.h"
 #include "core/perf_stats.h"
 #include "core_host/ohos_window.h"
+#include "input/ohos_input.h"
 #include "input_common/main.h"
 #include "video_core/gpu.h"
 #include "video_core/rasterizer_interface.h"
@@ -296,9 +297,11 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
         active_surface_id_ = surface_id_str;
         surface_width_ = width;
         surface_height_ = height;
+        UpdateCachedLayoutLocked();
 
         if (window_) {
-            const bool changed = window_->OnSurfaceChanged(native_window_, width, height);
+            const bool changed =
+                window_->OnSurfaceChanged(native_window_, width, height, layout_config_);
             auto& system = Core::System::GetInstance();
             if (changed && system.IsPoweredOn()) {
                 system.GPU().Renderer().NotifySurfaceChanged(false);
@@ -335,9 +338,11 @@ void CoreRunner::OnSurfaceChanged(const std::string& surface_id_str, int32_t wid
     }
     surface_width_ = width;
     surface_height_ = height;
+    UpdateCachedLayoutLocked();
 
     if (window_) {
-        const bool changed = window_->OnSurfaceChanged(native_window_, width, height);
+        const bool changed =
+            window_->OnSurfaceChanged(native_window_, width, height, layout_config_);
         auto& system = Core::System::GetInstance();
         if (changed && system.IsPoweredOn()) {
             system.GPU().Renderer().NotifySurfaceChanged(false);
@@ -370,6 +375,7 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
             active_surface_id_.clear();
             surface_width_ = 0;
             surface_height_ = 0;
+            UpdateCachedLayoutLocked();
         }
     }
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "OnSurfaceDestroyed: id=%{public}s",
@@ -421,11 +427,11 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
         Settings::values.lle_modules.emplace(service_module.name, false);
     }
 
-    // 3. Pure offline & OHAudio low-latency default Sink
+    // 3. Pure offline, OHAudio low-latency default Sink & offline virtual Blow mic input
     Settings::values.output_type.SetValue(AudioCore::SinkType::OHAudio);
     Settings::values.output_device.SetValue("Auto");
-    Settings::values.input_type.SetValue(AudioCore::InputType::Null);
-    Settings::values.input_device.SetValue("None");
+    Settings::values.input_type.SetValue(AudioCore::InputType::OHOSBlow);
+    Settings::values.input_device.SetValue("OHOS Virtual Blow");
     Settings::values.audio_emulation.SetValue(Settings::AudioEmulation::HLE);
     Settings::values.enable_audio_stretching.SetValue(false);
     Settings::values.enable_gamemode.SetValue(false);
@@ -435,15 +441,13 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.network_token.SetValue("");
     Settings::values.use_artic_base_controller.SetValue(false);
 
-    // 4. Blank cameras & default touch/motion engines
+    // 4. Blank cameras & lock-free OHOS virtual/gamepad/touch input bindings
     for (std::size_t i = 0; i < Settings::values.camera_name.size(); ++i) {
         Settings::values.camera_name[i] = "blank";
         Settings::values.camera_config[i].clear();
         Settings::values.camera_flip[i] = 0;
     }
-    Settings::values.current_input_profile.touch_device = "engine:emu_window";
-    Settings::values.current_input_profile.motion_device =
-        "engine:motion_emu,update_period:100,sensitivity:0.01,tilt_clamp:90.0";
+    OhosInputHub::ApplyInputProfile();
 
     // 5. Dual Graphics Backends (Vulkan default / OpenGL ES 3.2 fallback) & 1x resolution
     if (backend == GraphicsBackend::Vulkan) {
@@ -630,6 +634,7 @@ bool CoreRunner::Pause() {
         std::scoped_lock plock(pause_mutex_);
         user_paused_.store(true, std::memory_order_release);
     }
+    OhosInputHub::GetInstance().ResetAllInputs();
     AudioCore::OHAudioSink::SetGlobalPaused(true);
     system_fps_.store(0.0, std::memory_order_relaxed);
     game_fps_.store(0.0, std::memory_order_relaxed);
@@ -698,6 +703,7 @@ void CoreRunner::StopLocked(bool release_rom_source) {
             SetStatus(RunnerState::Stopping, "正在安全停止模拟线程并保存数据...");
         }
         AudioCore::OHAudioSink::SetGlobalPaused(true);
+        OhosInputHub::GetInstance().ResetAllInputs();
 
         {
             std::scoped_lock plock(pause_mutex_);
@@ -742,6 +748,7 @@ void CoreRunner::StopLocked(bool release_rom_source) {
 void CoreRunner::OnAppBackground() {
     std::scoped_lock lock(control_mutex_);
     AudioCore::OHAudioSink::SetGlobalPaused(true);
+    OhosInputHub::GetInstance().ResetAllInputs();
     const auto cur = state_.load(std::memory_order_acquire);
     if (cur == RunnerState::Running) {
         {
@@ -773,6 +780,131 @@ void CoreRunner::OnAppForeground() {
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                      "App returned to foreground: resumed emulation & OHAudio");
     }
+}
+
+void CoreRunner::UpdateCachedLayoutLocked() {
+    cached_layout_ = ComputeOhosFramebufferLayout(surface_width_, surface_height_, layout_config_,
+                                                  &cached_effective_mode_);
+}
+
+void CoreRunner::SetVirtualButton(Button3DS button, bool pressed) {
+    OhosInputHub::GetInstance().SetVirtualButton(button, pressed);
+}
+
+void CoreRunner::SetVirtualAnalog(Analog3DS analog, float x, float y) {
+    OhosInputHub::GetInstance().SetVirtualAnalog(analog, x, y);
+}
+
+void CoreRunner::SetMicBlowing(bool active) {
+    OhosInputHub::GetInstance().SetMicBlowing(active);
+}
+
+void CoreRunner::ResetAllInputs() {
+    OhosInputHub::GetInstance().ResetAllInputs();
+}
+
+bool CoreRunner::TouchDown(float x, float y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    Layout::FramebufferLayout layout{};
+    {
+        std::scoped_lock lock(surface_mutex_);
+        layout = cached_layout_;
+    }
+    if (!layout.bottom_screen_enabled) {
+        return false;
+    }
+    const float left = static_cast<float>(layout.bottom_screen.left);
+    const float right = static_cast<float>(layout.bottom_screen.right);
+    const float top = static_cast<float>(layout.bottom_screen.top);
+    const float bottom = static_cast<float>(layout.bottom_screen.bottom);
+    const float width = right - left;
+    const float height = bottom - top;
+    if (width <= 0.0f || height <= 0.0f) {
+        return false;
+    }
+    if (x < left || x >= right || y < top || y >= bottom) {
+        return false;
+    }
+
+    const float nx = (x - left) / width;
+    const float ny = (y - top) / height;
+    OhosInputHub::GetInstance().SetTouchNormalized(nx, ny, /*is_new_press=*/true);
+    return true;
+}
+
+bool CoreRunner::TouchMove(float x, float y) {
+    auto& hub = OhosInputHub::GetInstance();
+    if (!hub.IsTouchActive() || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    Layout::FramebufferLayout layout{};
+    {
+        std::scoped_lock lock(surface_mutex_);
+        layout = cached_layout_;
+    }
+    if (!layout.bottom_screen_enabled) {
+        hub.ReleaseTouch();
+        return false;
+    }
+    const float left = static_cast<float>(layout.bottom_screen.left);
+    const float right = static_cast<float>(layout.bottom_screen.right);
+    const float top = static_cast<float>(layout.bottom_screen.top);
+    const float bottom = static_cast<float>(layout.bottom_screen.bottom);
+    const float width = right - left;
+    const float height = bottom - top;
+    if (width <= 0.0f || height <= 0.0f) {
+        hub.ReleaseTouch();
+        return false;
+    }
+
+    // Clamp active drag to the bottom screen bounds for smooth stylus tracking near edges
+    const float clamped_x = std::clamp(x, left, right - 1.0f);
+    const float clamped_y = std::clamp(y, top, bottom - 1.0f);
+    const float nx = (clamped_x - left) / width;
+    const float ny = (clamped_y - top) / height;
+    hub.SetTouchNormalized(nx, ny, /*is_new_press=*/false);
+    return true;
+}
+
+void CoreRunner::TouchUp() {
+    OhosInputHub::GetInstance().ReleaseTouch();
+}
+
+ScreenLayoutMetrics CoreRunner::SetScreenLayout(ScreenLayoutMode mode, bool swap_screen,
+                                                const SafeAreaInsets& safe_area) {
+    std::scoped_lock lock(surface_mutex_);
+    layout_config_.mode = mode;
+    layout_config_.swap_screen = swap_screen;
+    layout_config_.safe_area.top = std::max(0, safe_area.top);
+    layout_config_.safe_area.bottom = std::max(0, safe_area.bottom);
+    layout_config_.safe_area.left = std::max(0, safe_area.left);
+    layout_config_.safe_area.right = std::max(0, safe_area.right);
+    UpdateCachedLayoutLocked();
+
+    if (window_) {
+        const bool apply_immediately =
+            (state_.load(std::memory_order_acquire) != RunnerState::Running);
+        window_->SetLayoutConfig(layout_config_, apply_immediately);
+    }
+
+    // Cancel any active touch if the bottom screen moved or became hidden
+    if (!cached_layout_.bottom_screen_enabled) {
+        OhosInputHub::GetInstance().ReleaseTouch();
+    }
+
+    return BuildScreenLayoutMetrics(cached_layout_, layout_config_, cached_effective_mode_);
+}
+
+ScreenLayoutMetrics CoreRunner::SetSafeAreaInsets(const SafeAreaInsets& safe_area) {
+    std::scoped_lock lock(surface_mutex_);
+    return SetScreenLayout(layout_config_.mode, layout_config_.swap_screen, safe_area);
+}
+
+ScreenLayoutMetrics CoreRunner::GetScreenLayoutMetrics() const {
+    std::scoped_lock lock(surface_mutex_);
+    return BuildScreenLayoutMetrics(cached_layout_, layout_config_, cached_effective_mode_);
 }
 
 void CoreRunner::PresentThreadMain() {
@@ -807,6 +939,8 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     auto& system = Core::System::GetInstance();
     ApplyCoreSettings(backend);
     InputCommon::Init();
+    OhosInputHub::RegisterInputFactories();
+    OhosInputHub::GetInstance().ResetAllInputs();
 
     bool system_loaded = false;
     bool boot_signaled = false;
@@ -825,6 +959,7 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
 
     auto cleanup = [&]() {
         AudioCore::OHAudioSink::SetGlobalPaused(true);
+        OhosInputHub::GetInstance().ResetAllInputs();
         present_stop_.store(true, std::memory_order_release);
         if (window_) {
             window_->StopPresenting();
@@ -843,6 +978,8 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
             }
             window_.reset();
         }
+        OhosInputHub::GetInstance().ResetAllInputs();
+        OhosInputHub::UnregisterInputFactories();
         InputCommon::Shutdown();
         // Guarantee all C stdio buffers (sdmc/ & nand/ saves, config, logs) are flushed to sandbox
         (void)std::fflush(nullptr);
@@ -882,10 +1019,11 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
 
             if (backend == GraphicsBackend::Vulkan) {
                 window_ = std::make_unique<EmuWindow_OHOS_Vulkan>(native_window_, surface_width_,
-                                                                  surface_height_);
+                                                                  surface_height_, layout_config_);
             } else {
                 window_ = std::make_unique<EmuWindow_OHOS_GLES>(system, native_window_,
-                                                                surface_width_, surface_height_);
+                                                                surface_width_, surface_height_,
+                                                                layout_config_);
             }
 
             if (!window_ || !window_->IsValid()) {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 #include <glad/glad.h>
@@ -12,6 +13,7 @@
 
 #include "common/logging/log.h"
 #include "common/settings.h"
+#include "core/3ds.h"
 #include "core/core.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
@@ -59,6 +61,20 @@ constexpr std::array<EGLint, 3> kEglContextAttribs{
     3,
     EGL_NONE,
 };
+
+Common::Rectangle<u32> MakeRect(int32_t left, int32_t top, int32_t width, int32_t height,
+                                int32_t max_w, int32_t max_h) {
+    const int32_t clamped_l = std::clamp(left, 0, std::max(0, max_w - 1));
+    const int32_t clamped_t = std::clamp(top, 0, std::max(0, max_h - 1));
+    const int32_t clamped_r = std::clamp(clamped_l + std::max(1, width), clamped_l + 1, max_w);
+    const int32_t clamped_b = std::clamp(clamped_t + std::max(1, height), clamped_t + 1, max_h);
+    return Common::Rectangle<u32>{
+        static_cast<u32>(clamped_l),
+        static_cast<u32>(clamped_t),
+        static_cast<u32>(clamped_r),
+        static_cast<u32>(clamped_b),
+    };
+}
 
 class GraphicsContext_OHOS_Vulkan final : public Frontend::GraphicsContext {
 public:
@@ -141,8 +157,196 @@ void QueryNativeWindowSize(OHNativeWindow* surface, int& width, int& height) {
 
 } // namespace
 
-EmuWindow_OHOS::EmuWindow_OHOS(OHNativeWindow* surface, int width, int height)
-    : EmuWindow{false}, host_window{surface} {
+Layout::FramebufferLayout ComputeOhosFramebufferLayout(int32_t surface_width,
+                                                       int32_t surface_height,
+                                                       const ScreenLayoutConfig& config,
+                                                       ScreenLayoutMode* out_effective_mode) {
+    Layout::FramebufferLayout layout{};
+    layout.is_rotated = true;
+    layout.render_3d_mode = Settings::StereoRenderOption::Off;
+
+    const ScreenLayoutMode effective =
+        (config.mode == ScreenLayoutMode::Auto)
+            ? ((surface_height >= surface_width) ? ScreenLayoutMode::PortraitStacked
+                                                 : ScreenLayoutMode::LandscapeSideBySide)
+            : config.mode;
+    if (out_effective_mode) {
+        *out_effective_mode = effective;
+    }
+
+    if (surface_width <= 0 || surface_height <= 0) {
+        layout.width = 0;
+        layout.height = 0;
+        layout.top_screen_enabled = false;
+        layout.bottom_screen_enabled = false;
+        return layout;
+    }
+
+    const int32_t W = surface_width;
+    const int32_t H = surface_height;
+    layout.width = static_cast<u32>(W);
+    layout.height = static_cast<u32>(H);
+
+    // Clamp safe area insets so available draw region always stays at least 2x2 pixels
+    const int32_t in_l = std::clamp(config.safe_area.left, 0, std::max(0, W - 2));
+    const int32_t in_r = std::clamp(config.safe_area.right, 0, std::max(0, W - 2 - in_l));
+    const int32_t in_t = std::clamp(config.safe_area.top, 0, std::max(0, H - 2));
+    const int32_t in_b = std::clamp(config.safe_area.bottom, 0, std::max(0, H - 2 - in_t));
+
+    const int32_t avail_l = in_l;
+    const int32_t avail_t = in_t;
+    const int32_t avail_w = std::max(1, W - in_l - in_r);
+    const int32_t avail_h = std::max(1, H - in_t - in_b);
+
+    constexpr float kTopNatW = static_cast<float>(Core::kScreenTopWidth);       // 400
+    constexpr float kTopNatH = static_cast<float>(Core::kScreenTopHeight);      // 240
+    constexpr float kBotNatW = static_cast<float>(Core::kScreenBottomWidth);    // 320
+    constexpr float kBotNatH = static_cast<float>(Core::kScreenBottomHeight);   // 240
+
+    switch (effective) {
+    case ScreenLayoutMode::PortraitStacked: {
+        layout.top_screen_enabled = true;
+        layout.bottom_screen_enabled = true;
+
+        const float upper_nat_w = config.swap_screen ? kBotNatW : kTopNatW;
+        const float upper_nat_h = config.swap_screen ? kBotNatH : kTopNatH;
+        const float lower_nat_w = config.swap_screen ? kTopNatW : kBotNatW;
+        const float lower_nat_h = config.swap_screen ? kTopNatH : kBotNatH;
+
+        const float total_nat_w = std::max(upper_nat_w, lower_nat_w);
+        const float total_nat_h = upper_nat_h + lower_nat_h;
+        const float scale = std::min(static_cast<float>(avail_w) / total_nat_w,
+                                     static_cast<float>(avail_h) / total_nat_h);
+
+        int32_t uw = std::max(1, static_cast<int32_t>(std::lround(upper_nat_w * scale)));
+        int32_t uh = std::max(1, static_cast<int32_t>(std::lround(upper_nat_h * scale)));
+        int32_t lw = std::max(1, static_cast<int32_t>(std::lround(lower_nat_w * scale)));
+        int32_t lh = std::max(1, static_cast<int32_t>(std::lround(lower_nat_h * scale)));
+
+        uw = std::min(uw, avail_w);
+        lw = std::min(lw, avail_w);
+        if (uh + lh > avail_h) {
+            lh = std::max(1, avail_h - uh);
+        }
+
+        // Top-align inside safe area in portrait to reserve lower space for virtual pad
+        const int32_t ux = avail_l + (avail_w - uw) / 2;
+        const int32_t uy = avail_t;
+        const int32_t lx = avail_l + (avail_w - lw) / 2;
+        const int32_t ly = uy + uh;
+
+        const auto upper_rect = MakeRect(ux, uy, uw, uh, W, H);
+        const auto lower_rect = MakeRect(lx, ly, lw, lh, W, H);
+        layout.top_screen = config.swap_screen ? lower_rect : upper_rect;
+        layout.bottom_screen = config.swap_screen ? upper_rect : lower_rect;
+        break;
+    }
+
+    case ScreenLayoutMode::LandscapeSideBySide: {
+        layout.top_screen_enabled = true;
+        layout.bottom_screen_enabled = true;
+
+        // Large primary on the left + smaller secondary on the right (1.5:1 proportion)
+        constexpr float kSecondaryRatio = 1.0f / 1.5f;
+        constexpr float kGapNat = 6.0f;
+
+        const float prim_nat_w = config.swap_screen ? kBotNatW : kTopNatW;
+        const float prim_nat_h = config.swap_screen ? kBotNatH : kTopNatH;
+        const float sec_nat_w = (config.swap_screen ? kTopNatW : kBotNatW) * kSecondaryRatio;
+        const float sec_nat_h = (config.swap_screen ? kTopNatH : kBotNatH) * kSecondaryRatio;
+
+        const float total_nat_w = prim_nat_w + kGapNat + sec_nat_w;
+        const float total_nat_h = std::max(prim_nat_h, sec_nat_h);
+        const float scale = std::min(static_cast<float>(avail_w) / total_nat_w,
+                                     static_cast<float>(avail_h) / total_nat_h);
+
+        int32_t pw = std::max(1, static_cast<int32_t>(std::lround(prim_nat_w * scale)));
+        int32_t ph = std::max(1, static_cast<int32_t>(std::lround(prim_nat_h * scale)));
+        int32_t sw = std::max(1, static_cast<int32_t>(std::lround(sec_nat_w * scale)));
+        int32_t sh = std::max(1, static_cast<int32_t>(std::lround(sec_nat_h * scale)));
+        int32_t gap_px = std::max(0, static_cast<int32_t>(std::lround(kGapNat * scale)));
+
+        ph = std::min(ph, avail_h);
+        sh = std::min(sh, avail_h);
+        if (pw + gap_px + sw > avail_w) {
+            gap_px = std::max(0, avail_w - pw - sw);
+            if (pw + sw > avail_w) {
+                sw = std::max(1, avail_w - pw);
+            }
+        }
+
+        const int32_t group_w = pw + gap_px + sw;
+        const int32_t x0 = avail_l + (avail_w - group_w) / 2;
+        const int32_t py = avail_t + (avail_h - ph) / 2;
+        const int32_t sx = x0 + pw + gap_px;
+        const int32_t sy = avail_t + (avail_h - sh) / 2;
+
+        const auto prim_rect = MakeRect(x0, py, pw, ph, W, H);
+        const auto sec_rect = MakeRect(sx, sy, sw, sh, W, H);
+        layout.top_screen = config.swap_screen ? sec_rect : prim_rect;
+        layout.bottom_screen = config.swap_screen ? prim_rect : sec_rect;
+        break;
+    }
+
+    case ScreenLayoutMode::LandscapeSingleScreen:
+    default: {
+        layout.top_screen_enabled = !config.swap_screen;
+        layout.bottom_screen_enabled = config.swap_screen;
+
+        const float top_scale = std::min(static_cast<float>(avail_w) / kTopNatW,
+                                         static_cast<float>(avail_h) / kTopNatH);
+        const int32_t tw =
+            std::clamp(static_cast<int32_t>(std::lround(kTopNatW * top_scale)), 1, avail_w);
+        const int32_t th =
+            std::clamp(static_cast<int32_t>(std::lround(kTopNatH * top_scale)), 1, avail_h);
+        layout.top_screen =
+            MakeRect(avail_l + (avail_w - tw) / 2, avail_t + (avail_h - th) / 2, tw, th, W, H);
+
+        const float bot_scale = std::min(static_cast<float>(avail_w) / kBotNatW,
+                                         static_cast<float>(avail_h) / kBotNatH);
+        const int32_t bw =
+            std::clamp(static_cast<int32_t>(std::lround(kBotNatW * bot_scale)), 1, avail_w);
+        const int32_t bh =
+            std::clamp(static_cast<int32_t>(std::lround(kBotNatH * bot_scale)), 1, avail_h);
+        layout.bottom_screen =
+            MakeRect(avail_l + (avail_w - bw) / 2, avail_t + (avail_h - bh) / 2, bw, bh, W, H);
+        break;
+    }
+    }
+
+    return layout;
+}
+
+ScreenLayoutMetrics BuildScreenLayoutMetrics(const Layout::FramebufferLayout& layout,
+                                             const ScreenLayoutConfig& config,
+                                             ScreenLayoutMode effective_mode) {
+    ScreenLayoutMetrics m{};
+    m.surface_width = static_cast<int32_t>(layout.width);
+    m.surface_height = static_cast<int32_t>(layout.height);
+    m.layout_mode = static_cast<int32_t>(config.mode);
+    m.effective_mode = static_cast<int32_t>(effective_mode);
+    m.swap_screen = config.swap_screen;
+    m.safe_area = config.safe_area;
+
+    m.top_screen.left = static_cast<int32_t>(layout.top_screen.left);
+    m.top_screen.top = static_cast<int32_t>(layout.top_screen.top);
+    m.top_screen.width = static_cast<int32_t>(layout.top_screen.GetWidth());
+    m.top_screen.height = static_cast<int32_t>(layout.top_screen.GetHeight());
+    m.top_screen.visible = layout.top_screen_enabled && m.top_screen.width > 0 &&
+                           m.top_screen.height > 0;
+
+    m.bottom_screen.left = static_cast<int32_t>(layout.bottom_screen.left);
+    m.bottom_screen.top = static_cast<int32_t>(layout.bottom_screen.top);
+    m.bottom_screen.width = static_cast<int32_t>(layout.bottom_screen.GetWidth());
+    m.bottom_screen.height = static_cast<int32_t>(layout.bottom_screen.GetHeight());
+    m.bottom_screen.visible = layout.bottom_screen_enabled && m.bottom_screen.width > 0 &&
+                              m.bottom_screen.height > 0;
+    return m;
+}
+
+EmuWindow_OHOS::EmuWindow_OHOS(OHNativeWindow* surface, int width, int height,
+                               const ScreenLayoutConfig& initial_layout)
+    : EmuWindow{false}, host_window{surface}, layout_config_{initial_layout} {
     if (host_window) {
         OH_NativeWindow_NativeObjectReference(host_window);
     }
@@ -152,7 +356,7 @@ EmuWindow_OHOS::EmuWindow_OHOS(OHNativeWindow* surface, int width, int height)
 
     window_info.type = Frontend::WindowSystemType::OHOS;
     window_info.render_surface = host_window;
-    UpdateFramebufferSize(window_width, window_height);
+    RecomputeLayout(window_width, window_height, layout_config_, /*apply_immediately=*/true);
 }
 
 EmuWindow_OHOS::~EmuWindow_OHOS() {
@@ -171,24 +375,62 @@ void EmuWindow_OHOS::ReleaseHostWindow() {
     window_info.render_surface = nullptr;
 }
 
-void EmuWindow_OHOS::UpdateFramebufferSize(int width, int height) {
+void EmuWindow_OHOS::RecomputeLayout(int width, int height, const ScreenLayoutConfig& config,
+                                     bool apply_immediately) {
     window_width = std::max(width, 1);
     window_height = std::max(height, 1);
-    const bool is_portrait = window_height >= window_width;
-    UpdateCurrentFramebufferLayout(static_cast<unsigned>(window_width),
-                                   static_cast<unsigned>(window_height), is_portrait);
+    const Layout::FramebufferLayout computed =
+        ComputeOhosFramebufferLayout(window_width, window_height, config);
+
+    {
+        std::scoped_lock lock(layout_mutex_);
+        layout_config_ = config;
+        pending_layout_ = computed;
+    }
+    if (apply_immediately) {
+        NotifyFramebufferLayoutChanged(computed);
+        layout_dirty_.store(false, std::memory_order_release);
+    } else {
+        layout_dirty_.store(true, std::memory_order_release);
+    }
 }
 
-bool EmuWindow_OHOS::OnSurfaceChanged(OHNativeWindow* surface, int width, int height) {
+void EmuWindow_OHOS::CommitPendingLayout() {
+    if (!layout_dirty_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    Layout::FramebufferLayout next_layout;
+    {
+        std::scoped_lock lock(layout_mutex_);
+        next_layout = pending_layout_;
+    }
+    NotifyFramebufferLayoutChanged(next_layout);
+}
+
+Layout::FramebufferLayout EmuWindow_OHOS::GetLatestLayoutSnapshot() const {
+    std::scoped_lock lock(layout_mutex_);
+    return pending_layout_;
+}
+
+void EmuWindow_OHOS::SetLayoutConfig(const ScreenLayoutConfig& layout_config,
+                                     bool apply_immediately) {
+    RecomputeLayout(window_width, window_height, layout_config, apply_immediately);
+}
+
+bool EmuWindow_OHOS::OnSurfaceChanged(OHNativeWindow* surface, int width, int height,
+                                      const ScreenLayoutConfig& layout_config) {
     QueryNativeWindowSize(surface, width, height);
     const int next_w = width > 0 ? width : window_width;
     const int next_h = height > 0 ? height : window_height;
-    if (surface == host_window && next_w == window_width && next_h == window_height) {
+    const bool handle_changed = (surface != host_window);
+    const bool size_changed = (next_w != window_width || next_h != window_height);
+
+    if (!handle_changed && !size_changed) {
         return false;
     }
 
-    StopPresenting();
-    if (surface != host_window) {
+    if (handle_changed) {
+        StopPresenting();
         if (pending_window) {
             OH_NativeWindow_NativeObjectUnreference(pending_window);
         }
@@ -199,7 +441,8 @@ bool EmuWindow_OHOS::OnSurfaceChanged(OHNativeWindow* surface, int width, int he
         surface_rebind_pending.store(true, std::memory_order_release);
     }
 
-    UpdateFramebufferSize(next_w, next_h);
+    // Apply immediately when dimensions change so swapchain recreation sees updated width/height
+    RecomputeLayout(next_w, next_h, layout_config, /*apply_immediately=*/true);
     return true;
 }
 
@@ -219,8 +462,9 @@ void EmuWindow_OHOS::DoneCurrent() {
 // Vulkan Backend Window (VK_OHOS_surface)
 // ============================================================================
 
-EmuWindow_OHOS_Vulkan::EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width, int height)
-    : EmuWindow_OHOS{surface, width, height} {
+EmuWindow_OHOS_Vulkan::EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width, int height,
+                                             const ScreenLayoutConfig& initial_layout)
+    : EmuWindow_OHOS{surface, width, height, initial_layout} {
     if (!host_window) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                      "EmuWindow_OHOS_Vulkan: null OHNativeWindow");
@@ -234,6 +478,7 @@ EmuWindow_OHOS_Vulkan::EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width,
 }
 
 void EmuWindow_OHOS_Vulkan::PollEvents() {
+    CommitPendingLayout();
     if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
         ReleaseHostWindow();
         host_window = std::exchange(pending_window, nullptr);
@@ -250,8 +495,8 @@ std::unique_ptr<Frontend::GraphicsContext> EmuWindow_OHOS_Vulkan::CreateSharedCo
 // ============================================================================
 
 EmuWindow_OHOS_GLES::EmuWindow_OHOS_GLES(Core::System& system, OHNativeWindow* surface, int width,
-                                         int height)
-    : EmuWindow_OHOS{surface, width, height}, system_{system} {
+                                         int height, const ScreenLayoutConfig& initial_layout)
+    : EmuWindow_OHOS{surface, width, height, initial_layout}, system_{system} {
     if (!host_window) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                      "EmuWindow_OHOS_GLES: null OHNativeWindow");
@@ -296,7 +541,7 @@ EmuWindow_OHOS_GLES::EmuWindow_OHOS_GLES(Core::System& system, OHNativeWindow* s
     if (eglQuerySurface(egl_display, egl_surface, EGL_WIDTH, &surf_w) == EGL_TRUE &&
         eglQuerySurface(egl_display, egl_surface, EGL_HEIGHT, &surf_h) == EGL_TRUE && surf_w > 0 &&
         surf_h > 0) {
-        UpdateFramebufferSize(surf_w, surf_h);
+        RecomputeLayout(surf_w, surf_h, initial_layout, /*apply_immediately=*/true);
     }
 
     egl_context = eglCreateContext(egl_display, egl_config, EGL_NO_CONTEXT,
@@ -400,6 +645,7 @@ std::unique_ptr<Frontend::GraphicsContext> EmuWindow_OHOS_GLES::CreateSharedCont
 }
 
 void EmuWindow_OHOS_GLES::PollEvents() {
+    CommitPendingLayout();
     if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
         DestroyWindowSurface();
         ReleaseHostWindow();
