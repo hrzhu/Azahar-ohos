@@ -29,6 +29,8 @@ import {
 } from '../utils/NativeContract';
 import { openRomReadOnlyFd, OpenRomFdResult } from '../utils/RomManager';
 import { EmulationRouteParams } from './Index';
+import { FpsOverlay } from '../components/FpsOverlay';
+import { VirtualPad } from '../components/VirtualPad';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharEmuPage';
@@ -117,13 +119,19 @@ struct EmulationPage {
   @State autoHidePadOnGamepad: boolean = true;
   @State showFpsOverlay: boolean = true;
 
-  // In-game menu state (controls root focus isolation)
+  // In-game menu & virtual pad visibility state
   @State menuVisible: boolean = false;
+  @State virtualPadUserVisible: boolean = true;
+  @State virtualPadAutoHidden: boolean = false;
+  @State gamepadConnectedCount: number = 0;
+  @State activeGamepadName: string = '';
 
   private safeTopPx: number = 0;
   private safeBottomPx: number = 0;
   private safeLeftPx: number = 0;
   private safeRightPx: number = 0;
+  private manualShowPadTimestampMs: number = 0;
+  private lastSeenGamepadInputMs: number = 0;
 
   private gameId: string = '';
   private romUri: string = '';
@@ -583,13 +591,57 @@ struct EmulationPage {
       this.gameFps = stats.gameFps;
       this.emulationSpeed = stats.emulationSpeed;
       this.statusText = stats.statusText;
+      this.gamepadConnectedCount = stats.gamepadConnectedCount;
+      this.activeGamepadName = stats.activeGamepadName;
       if (stats.surfaceWidth > 0 && stats.surfaceHeight > 0) {
         this.surfaceWidthPx = stats.surfaceWidth;
         this.surfaceHeightPx = stats.surfaceHeight;
       }
+      this.evaluateGamepadAutoHide(stats.gamepadConnectedCount, stats.lastGamepadInputMs);
     } catch {
       // Ignore stats error during teardown
     }
+  }
+
+  private evaluateGamepadAutoHide(connectedCount: number, lastInputMs: number): void {
+    if (connectedCount <= 0) {
+      if (this.virtualPadAutoHidden) {
+        this.virtualPadAutoHidden = false;
+      }
+      return;
+    }
+
+    if (!this.autoHidePadOnGamepad) {
+      if (this.virtualPadAutoHidden) {
+        this.virtualPadAutoHidden = false;
+      }
+      return;
+    }
+
+    if (lastInputMs > 0 &&
+      lastInputMs > this.manualShowPadTimestampMs &&
+      lastInputMs !== this.lastSeenGamepadInputMs) {
+      this.lastSeenGamepadInputMs = lastInputMs;
+      if (!this.virtualPadAutoHidden && this.virtualPadUserVisible) {
+        this.virtualPadAutoHidden = true;
+        this.showToast('已连接手柄，自动隐藏虚拟按键');
+      }
+    }
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: message,
+        duration: 1800,
+      });
+    } catch {
+      // Ignore toast failure during page transition
+    }
+  }
+
+  private isVirtualPadVisible(): boolean {
+    return this.virtualPadUserVisible && !this.virtualPadAutoHidden;
   }
 
   private handleSurfaceReady(backendId: number, width: number, height: number): void {
@@ -863,6 +915,35 @@ struct EmulationPage {
       .onTouch((event: TouchEvent) => {
         this.handleViewportTouch(event);
       })
+
+      // Multi-touch virtual gamepad overlay (transparent pass-through on empty space)
+      if (this.isVirtualPadVisible()) {
+        VirtualPad({
+          isLandscape: this.isLandscape,
+          padOpacity: this.virtualPadOpacity,
+          hapticEnabled: this.hapticFeedbackEnabled,
+          topAvoidVp: this.topAvoidVp,
+          bottomAvoidVp: this.bottomAvoidVp,
+          leftAvoidVp: this.leftAvoidVp,
+          rightAvoidVp: this.rightAvoidVp,
+          interactive: !this.menuVisible,
+        })
+      }
+
+      // Top-left lightweight FPS & backend overlay pill
+      if (this.showFpsOverlay) {
+        Column() {
+          FpsOverlay({
+            gameFps: this.gameFps,
+            emulationSpeed: this.emulationSpeed,
+            backend: this.activeBackend,
+            isPaused: this.isPaused(),
+          })
+        }
+        .position({ left: this.leftAvoidVp, top: this.topAvoidVp })
+        .hitTestBehavior(HitTestMode.None)
+        .focusable(false)
+      }
 
       // Top-right non-intrusive floating controls (menu trigger + single-screen swap button)
       Row({ space: 8 }) {
