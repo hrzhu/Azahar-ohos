@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Index",
-    "pages/EmulationPage"
+    "pages/EmulationPage",
+    "pages/SettingsPage"
   ]
 }

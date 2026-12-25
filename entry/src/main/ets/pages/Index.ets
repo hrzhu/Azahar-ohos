@@ -11,6 +11,7 @@ import {
   LibrarySortMode,
   RemoveEntryResult
 } from '../store/GameLibraryStore';
+import { ControlPreferencesStore } from '../store/ControlPreferencesStore';
 import {
   deleteIconCacheFile,
   ImportSummary,
@@ -146,7 +147,10 @@ struct Index {
   private async initializeLibrary(): Promise<void> {
     const ctx: common.UIAbilityContext | null = this.getAbilityContext();
     if (ctx !== null) {
-      await this.store.init(ctx);
+      await Promise.all([
+        this.store.init(ctx),
+        ControlPreferencesStore.getInstance().init(ctx),
+      ]);
       this.allEntries = this.store.getEntriesSnapshot();
       this.sortMode = this.store.getSortMode();
       this.applyFilterAndSort();
@@ -412,6 +416,20 @@ struct Index {
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Router exception: %{public}s', JSON.stringify(err));
       this.showToast('打开模拟页面失败');
+    }
+  }
+
+  private navigateToSettings(): void {
+    try {
+      this.getUIContext().getRouter().pushUrl({
+        url: 'pages/SettingsPage',
+      }).catch((err: Object) => {
+        hilog.error(DOMAIN, TAG, 'Router push SettingsPage failed: %{public}s', JSON.stringify(err));
+        this.showToast('打开设置页面失败');
+      });
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Router exception: %{public}s', JSON.stringify(err));
+      this.showToast('打开设置页面失败');
     }
   }
 
@@ -769,6 +787,19 @@ struct Index {
         .enabled(!this.isImporting)
         .onClick(() => {
           this.handleImportRom();
+        })
+
+        Button({ type: ButtonType.Circle }) {
+          Text('⚙')
+            .fontSize(18)
+            .fontColor($r('app.color.azahar_text_primary'))
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor($r('app.color.azahar_card_bg'))
+        .accessibilityText('打开设置')
+        .onClick(() => {
+          this.navigateToSettings();
         })
       }
       .width('100%')

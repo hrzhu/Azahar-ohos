@@ -281,6 +281,13 @@ export class GameLibraryStore {
     return { entries: this.getEntriesSnapshot(), removed: removed };
   }
 
+  async clearAllEntries(): Promise<GameEntry[]> {
+    const previous: GameEntry[] = this.entries.slice();
+    this.entries = [];
+    await this.persistEntries();
+    return previous;
+  }
+
   filterAndSort(entries: GameEntry[], query: string, sortMode: LibrarySortMode): GameEntry[] {
     const trimmed: string = query.trim().toLowerCase();
     const filtered: GameEntry[] = trimmed.length === 0
