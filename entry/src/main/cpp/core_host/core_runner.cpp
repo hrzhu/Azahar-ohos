@@ -34,6 +34,7 @@
 #include "core/loader/loader.h"
 #include "core/perf_stats.h"
 #include "core_host/ohos_window.h"
+#include "input/ohos_gamepad.h"
 #include "input/ohos_input.h"
 #include "input_common/main.h"
 #include "video_core/gpu.h"
@@ -145,6 +146,7 @@ CoreRunner& CoreRunner::GetInstance() {
 
 CoreRunner::~CoreRunner() {
     Stop();
+    OhosGamepad::GetInstance().Shutdown();
     std::scoped_lock lock(surface_mutex_);
     if (native_window_) {
         OH_NativeWindow_DestroyNativeWindow(native_window_);
@@ -193,6 +195,9 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
 
     const std::string default_test_rom = roms_dir_local + "test.3dsx";
     TryExtractBundledRawfile(res_mgr, "test.3dsx", default_test_rom);
+
+    // Initialize physical gamepad monitor (API 21+ dynamic load; safe no-op on API 20)
+    (void)OhosGamepad::GetInstance().Initialize();
 
     const std::string resolved = ResolveDefaultRomPath();
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -748,6 +753,7 @@ void CoreRunner::StopLocked(bool release_rom_source) {
 void CoreRunner::OnAppBackground() {
     std::scoped_lock lock(control_mutex_);
     AudioCore::OHAudioSink::SetGlobalPaused(true);
+    OhosGamepad::GetInstance().SetBackgrounded(true);
     OhosInputHub::GetInstance().ResetAllInputs();
     const auto cur = state_.load(std::memory_order_acquire);
     if (cur == RunnerState::Running) {
@@ -768,6 +774,7 @@ void CoreRunner::OnAppBackground() {
 
 void CoreRunner::OnAppForeground() {
     std::scoped_lock lock(control_mutex_);
+    OhosGamepad::GetInstance().SetBackgrounded(false);
     const bool was_bg_paused = bg_paused_.exchange(false, std::memory_order_acq_rel);
     const auto cur = state_.load(std::memory_order_acquire);
     if (cur == RunnerState::Paused && was_bg_paused &&
@@ -905,6 +912,22 @@ ScreenLayoutMetrics CoreRunner::SetSafeAreaInsets(const SafeAreaInsets& safe_are
 ScreenLayoutMetrics CoreRunner::GetScreenLayoutMetrics() const {
     std::scoped_lock lock(surface_mutex_);
     return BuildScreenLayoutMetrics(cached_layout_, layout_config_, cached_effective_mode_);
+}
+
+GamepadStatus CoreRunner::GetGamepadStatus() const {
+    return OhosGamepad::GetInstance().GetStatus();
+}
+
+bool CoreRunner::SetGamepadButtonMapping(int32_t physical_key_code, int32_t button_3ds) {
+    return OhosGamepad::GetInstance().SetButtonMapping(physical_key_code, button_3ds);
+}
+
+std::vector<GamepadButtonBinding> CoreRunner::GetGamepadButtonMapping() const {
+    return OhosGamepad::GetInstance().GetButtonMapping();
+}
+
+void CoreRunner::ResetGamepadMapping() {
+    OhosGamepad::GetInstance().ResetMapping();
 }
 
 void CoreRunner::PresentThreadMain() {
@@ -1196,6 +1219,10 @@ RuntimeStats CoreRunner::GetRuntimeStats() const {
         out.last_error_code = static_cast<int32_t>(last_error_code_);
         out.last_error = last_error_;
     }
+    const GamepadStatus gp = OhosGamepad::GetInstance().GetStatus();
+    out.gamepad_connected_count = gp.connected_count;
+    out.active_gamepad_name = gp.active_device_name;
+    out.last_gamepad_input_ms = gp.last_input_timestamp_ms;
     return out;
 }
 

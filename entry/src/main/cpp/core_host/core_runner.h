@@ -17,6 +17,7 @@
 
 #include "core_host/ohos_window.h"
 #include "core_host/rom_loader_info.h"
+#include "input/ohos_gamepad.h"
 #include "input/ohos_input.h"
 
 namespace AzaharOhos {
@@ -54,6 +55,9 @@ struct RuntimeStats {
     std::string status_text;
     int32_t last_error_code{static_cast<int32_t>(LaunchErrorCode::Success)};
     std::string last_error;
+    int32_t gamepad_connected_count{0};
+    std::string active_gamepad_name;
+    int64_t last_gamepad_input_ms{0};
 };
 
 class EmuWindow_OHOS;
@@ -119,6 +123,12 @@ public:
                                         const SafeAreaInsets& safe_area);
     ScreenLayoutMetrics SetSafeAreaInsets(const SafeAreaInsets& safe_area);
     ScreenLayoutMetrics GetScreenLayoutMetrics() const;
+
+    /// Physical gamepad status & runtime button mapping
+    GamepadStatus GetGamepadStatus() const;
+    bool SetGamepadButtonMapping(int32_t physical_key_code, int32_t button_3ds);
+    std::vector<GamepadButtonBinding> GetGamepadButtonMapping() const;
+    void ResetGamepadMapping();
 
     RuntimeStats GetRuntimeStats() const;
 
