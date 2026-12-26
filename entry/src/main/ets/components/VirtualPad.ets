@@ -588,9 +588,10 @@ export struct VirtualPad {
         Row() {
           // Left arm
           Stack({ alignContent: Alignment.Center }) {
-            Text('◀')
+            Text('▲')
               .fontSize(10)
               .fontColor(this.dpadLeftPressed ? '#FFFFFF' : '#B3FFFFFF')
+              .rotate({ angle: 270 })
               .focusable(false)
           }
           .width(this.getDpadSize() * 0.34)
@@ -609,9 +610,10 @@ export struct VirtualPad {
 
           // Right arm
           Stack({ alignContent: Alignment.Center }) {
-            Text('▶')
+            Text('▲')
               .fontSize(10)
               .fontColor(this.dpadRightPressed ? '#FFFFFF' : '#B3FFFFFF')
+              .rotate({ angle: 90 })
               .focusable(false)
           }
           .width(this.getDpadSize() * 0.34)
@@ -625,9 +627,10 @@ export struct VirtualPad {
 
         // Down arm
         Stack({ alignContent: Alignment.Center }) {
-          Text('▼')
+          Text('▲')
             .fontSize(10)
             .fontColor(this.dpadDownPressed ? '#FFFFFF' : '#B3FFFFFF')
+            .rotate({ angle: 180 })
             .focusable(false)
         }
         .width(this.getDpadSize() * 0.34)
