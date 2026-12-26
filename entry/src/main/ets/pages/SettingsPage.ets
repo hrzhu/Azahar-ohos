@@ -1030,7 +1030,7 @@ struct SettingsPage {
 
             this.valueRowBuilder(
               '主题配色',
-              '复刻 Android 原版 Material 3 色板，浅色与深色模式自动跟随系统',
+              '选择界面主题配色，浅色与深色模式自动跟随系统',
               getThemeLabel(this.themeId),
               () => {
                 this.activeDialog = 'theme';

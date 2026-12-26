@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { bundleManager, common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -15,7 +15,7 @@ import {
 const DOMAIN = 0xD001;
 const TAG = 'AzaharAboutUI';
 
-const UPSTREAM_REPO_URL: string = 'https://github.com/azahar-emu/azahar';
+const PROJECT_REPO_URL: string = 'https://github.com/hrzhu/Azahar-ohos';
 const UPSTREAM_VERSION_TAG: string = '2127.1.1';
 
 interface CreditItem {
@@ -31,10 +31,6 @@ const OPEN_SOURCE_CREDITS: CreditItem[] = [
   { name: 'HarmonyOS NEXT NDK (OHAudio / NativeWindow)', role: '鸿蒙原生低延迟音频与图形窗口桥接能力' },
 ];
 
-/**
- * About page modeled on upstream fragment_about.xml (centered app icon + 20vp-inset dividers + flat rows),
- * strictly preserving Surong's independent brand, icon, pure-offline compliance, and GPLv3+ attribution.
- */
 @Entry
 @Component
 struct AboutPage {
@@ -146,10 +142,28 @@ struct AboutPage {
       pasteboard.getSystemPasteboard().setData(data).then(() => {
         this.showToast(`已复制${label}`);
       }).catch(() => {
-        this.showToast('可长按文本手动复制');
+        this.showToast('无法访问剪贴板');
       });
     } catch {
-      this.showToast('可长按文本手动复制');
+      this.showToast('无法访问剪贴板');
+    }
+  }
+
+  private openRepositoryInBrowser(): void {
+    const ctx: common.UIAbilityContext | null = this.getAbilityContext();
+    if (ctx === null) {
+      this.copyTextToClipboard(PROJECT_REPO_URL, '项目仓库地址');
+      return;
+    }
+    try {
+      ctx.openLink(PROJECT_REPO_URL, { appLinkingOnly: false }).catch((err: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'openLink failed: code=%{public}d msg=%{public}s',
+          err.code ?? -1, err.message ?? '');
+        this.copyTextToClipboard(PROJECT_REPO_URL, '项目仓库地址');
+      });
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'openLink exception: %{public}s', JSON.stringify(err));
+      this.copyTextToClipboard(PROJECT_REPO_URL, '项目仓库地址');
     }
   }
 
@@ -175,7 +189,7 @@ struct AboutPage {
 
   build() {
     Column() {
-      // Material 3 Top App Bar (fragment_about.xml MaterialToolbar)
+      // Top App Bar
       Row({ space: 12 }) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.ic_back'))
@@ -204,7 +218,7 @@ struct AboutPage {
 
       Scroll() {
         Column() {
-          // Centered 104x104vp Surong app logo (never upstream Citra/Azahar logo)
+          // Centered 104x104vp Surong app logo
           Column({ space: 10 }) {
             Image($r('app.media.startIcon'))
               .width(104)
@@ -275,27 +289,9 @@ struct AboutPage {
               .lineHeight(20)
               .fontColor(this.p().onSurfaceVariant)
               .width('100%')
-
-            Text(UPSTREAM_REPO_URL)
-              .fontSize(13)
-              .fontColor(this.p().primary)
-              .copyOption(CopyOptions.LocalDevice)
-              .margin({ top: 4 })
-              .width('100%')
           }
           .width('100%')
           .padding({ left: 32, right: 32, top: 16, bottom: 16 })
-          .stateStyles({
-            pressed: {
-              .backgroundColor(this.p().surfacePressed)
-            },
-            normal: {
-              .backgroundColor(this.p().surface)
-            }
-          })
-          .onClick(() => {
-            this.copyTextToClipboard(UPSTREAM_REPO_URL, '上游仓库地址');
-          })
 
           this.sectionDivider()
 
@@ -329,7 +325,7 @@ struct AboutPage {
 
           this.sectionDivider()
 
-          // Build Version (click to copy matching fragment_about.xml button_build_hash)
+          // Build Version (tap to copy)
           Column({ space: 6 }) {
             Text('构建版本')
               .fontSize(16)
@@ -358,31 +354,31 @@ struct AboutPage {
 
           this.sectionDivider()
 
-          // Bottom centered GitHub icon button (copies upstream URL offline; never opens browser)
+          // Bottom centered "查看代码" button: opens fork repository in system browser
           Row() {
             Button() {
               Row({ space: 8 }) {
                 Image($r('app.media.ic_github'))
-                  .width(22)
-                  .height(22)
-                  .fillColor(this.p().onSurface)
-                Text('复制上游仓库地址')
-                  .fontSize(13)
+                  .width(20)
+                  .height(20)
+                  .fillColor(this.p().onSecondaryContainer)
+                Text('查看代码')
+                  .fontSize(14)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().onSurface)
+                  .fontColor(this.p().onSecondaryContainer)
               }
-              .padding({ left: 16, right: 18 })
+              .padding({ left: 20, right: 22 })
             }
             .type(ButtonType.Capsule)
-            .height(40)
-            .backgroundColor(this.p().surfaceVariant)
+            .height(42)
+            .backgroundColor(this.p().secondaryContainer)
             .onClick(() => {
-              this.copyTextToClipboard(UPSTREAM_REPO_URL, '上游仓库地址');
+              this.openRepositoryInBrowser();
             })
           }
           .width('100%')
           .justifyContent(FlexAlign.Center)
-          .padding({ top: 16, bottom: this.bottomAvoidVp + 24 })
+          .padding({ top: 18, bottom: this.bottomAvoidVp + 24 })
         }
         .width('100%')
       }

@@ -5,19 +5,17 @@ import {
   APP_STORAGE_IS_DARK,
   APP_STORAGE_THEME_ID,
   getM3Palette,
-  getThemeLabel,
   M3Palette
 } from '../store/ThemeStore';
 
 /**
- * Home Options Tab modeled on upstream fragment_home_settings.xml + card_home_option.xml.
- * Strictly keeps Surong's own app logo (startIcon) and brand name.
+ * Home Options Tab: centered Surong logo + filled option cards.
+ * Theme and Save Data management live inside SettingsPage to avoid duplication.
  */
 @Component
 export struct HomeOptionsView {
   @Prop gameCount: number = 0;
   @Prop sandboxCount: number = 0;
-  @Prop saveSummaryText: string = '';
   @Prop isImporting: boolean = false;
   @Prop topAvoidVp: number = 0;
   @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
@@ -25,9 +23,7 @@ export struct HomeOptionsView {
 
   onOpenSettings: () => void = () => {};
   onImportRoms: () => void = () => {};
-  onOpenSaveData: () => void = () => {};
   onOpenSandbox: () => void = () => {};
-  onOpenThemePicker: () => void = () => {};
   onOpenAbout: () => void = () => {};
 
   private p(): M3Palette {
@@ -100,7 +96,7 @@ export struct HomeOptionsView {
   build() {
     Scroll() {
       Column() {
-        // Centered 104x104vp Surong app logo (matching fragment_home_settings.xml logo_image)
+        // Centered 104x104vp Surong app logo
         Column() {
           Image($r('app.media.startIcon'))
             .width(104)
@@ -113,12 +109,12 @@ export struct HomeOptionsView {
         .padding({ top: this.topAvoidVp + 28, bottom: 28 })
         .alignItems(HorizontalAlign.Center)
 
-        // Filled Material 3 option cards (matching card_home_option.xml)
+        // Filled option cards (Settings, Add Applications, optional Sandbox, About)
         Column({ space: 16 }) {
           this.optionCardBuilder(
             $r('app.media.ic_settings'),
             '设置',
-            '配置模拟器图形、音频、操控与数据设置项',
+            '配置图形、音频、操控、主题与存档数据管理',
             '',
             true,
             () => {
@@ -137,17 +133,6 @@ export struct HomeOptionsView {
             }
           )
 
-          this.optionCardBuilder(
-            $r('app.media.ic_folder'),
-            '存档与用户数据',
-            '查看沙箱 sdmc / nand / states 存档并导出 .zip 备份',
-            this.saveSummaryText,
-            true,
-            () => {
-              this.onOpenSaveData();
-            }
-          )
-
           if (this.sandboxCount > 0) {
             this.optionCardBuilder(
               $r('app.media.ic_open'),
@@ -162,20 +147,9 @@ export struct HomeOptionsView {
           }
 
           this.optionCardBuilder(
-            $r('app.media.ic_palette'),
-            '主题',
-            '更改应用程序的主题配色，浅色与深色自动跟随系统',
-            `当前配色：${getThemeLabel(this.themeId)}`,
-            true,
-            () => {
-              this.onOpenThemePicker();
-            }
-          )
-
-          this.optionCardBuilder(
             $r('app.media.ic_info_outline'),
             '关于',
-            '构建版本、纯离线单机说明、开源许可（GPLv3+）与致谢',
+            '构建版本、离线合规声明、开源许可（GPLv3+）与源码',
             '',
             true,
             () => {

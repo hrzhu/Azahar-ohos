@@ -17,9 +17,6 @@ import {
   APP_STORAGE_THEME_ID,
   getM3Palette,
   M3Palette,
-  THEME_OPTIONS,
-  ThemeColorId,
-  ThemeOptionMeta,
   ThemeStore
 } from '../store/ThemeStore';
 import {
@@ -36,7 +33,6 @@ import {
   tryRevokeReadPermission
 } from '../utils/RomManager';
 import { formatFileSize } from '../utils/RomFormatUtil';
-import { inspectSaveDirectories, SaveOverview } from '../utils/SaveBackupUtil';
 import { LaunchErrorCodeValue } from '../utils/NativeContract';
 import { GameCard } from '../components/GameCard';
 import { GameAboutSheet } from '../components/GameAboutSheet';
@@ -67,7 +63,6 @@ struct Index {
   @State homeEntries: GameEntry[] = [];
   @State searchResults: GameEntry[] = [];
   @State sandboxRoms: SandboxRomItem[] = [];
-  @State saveSummaryText: string = '';
 
   // Search tab state (matching SearchFragment)
   @State searchQuery: string = '';
@@ -84,7 +79,6 @@ struct Index {
   @State showSandboxSheet: boolean = false;
   @State showAboutGameSheet: boolean = false;
   @State selectedGame: GameEntry | null = null;
-  @State showThemeSheet: boolean = false;
 
   @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
@@ -121,17 +115,12 @@ struct Index {
       this.allEntries = this.store.getEntriesSnapshot();
       this.rebuildVisibleLists();
       this.refreshSandboxRoms();
-      this.refreshSaveSummary();
     }
   }
 
   onBackPress(): boolean {
     if (this.showAboutGameSheet) {
       this.showAboutGameSheet = false;
-      return true;
-    }
-    if (this.showThemeSheet) {
-      this.showThemeSheet = false;
       return true;
     }
     if (this.showSandboxSheet) {
@@ -215,7 +204,6 @@ struct Index {
       this.rebuildVisibleLists();
     }
     this.refreshSandboxRoms();
-    this.refreshSaveSummary();
     this.isLoading = false;
 
     // Silently backfill regions / publisher metadata for entries imported before v1.0.11
@@ -232,17 +220,6 @@ struct Index {
       this.sandboxRoms = listSandboxTestRoms();
     } catch {
       this.sandboxRoms = [];
-    }
-  }
-
-  private refreshSaveSummary(): void {
-    try {
-      const ov: SaveOverview = inspectSaveDirectories();
-      this.saveSummaryText = ov.totalFileCount > 0
-        ? `共 ${ov.totalFileCount} 个存档文件 · ${formatFileSize(ov.totalBytes)}`
-        : '暂无游戏存档数据';
-    } catch {
-      this.saveSummaryText = '';
     }
   }
 
@@ -274,7 +251,6 @@ struct Index {
     this.isRefreshing = true;
     this.allEntries = this.store.getEntriesSnapshot();
     this.refreshSandboxRoms();
-    this.refreshSaveSummary();
     backfillMissingRegions(this.allEntries).then((updated: GameEntry[]) => {
       this.allEntries = updated;
       this.rebuildVisibleLists();
@@ -601,7 +577,6 @@ struct Index {
     }
     this.activeTab = tabIdx;
     if (tabIdx === TAB_OPTIONS) {
-      this.refreshSaveSummary();
       this.refreshSandboxRoms();
     }
   }
@@ -620,123 +595,154 @@ struct Index {
   // --------------------------------------------------------------------------
   @Builder
   private applicationsTabBuilder() {
-    Refresh({ refreshing: $$this.isRefreshing }) {
-      if (this.isLoading) {
-        Column({ space: 10 }) {
-          LoadingProgress()
-            .width(34)
-            .height(34)
-            .color(this.p().primary)
-          Text('正在加载应用列表...')
-            .fontSize(14)
-            .fontColor(this.p().onSurfaceVariant)
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-      } else if (this.homeEntries.length === 0) {
-        // Android fragment_games.xml centered notice + quick import action for HarmonyOS picker
-        Column({ space: 16 }) {
-          Image($r('app.media.no_icon'))
-            .width(68)
-            .height(68)
-            .objectFit(ImageFit.Contain)
-            .opacity(0.65)
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Refresh({ refreshing: $$this.isRefreshing }) {
+        if (this.isLoading) {
+          Column({ space: 10 }) {
+            LoadingProgress()
+              .width(34)
+              .height(34)
+              .color(this.p().primary)
+            Text('正在加载应用列表...')
+              .fontSize(14)
+              .fontColor(this.p().onSurfaceVariant)
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+        } else if (this.homeEntries.length === 0) {
+          Column({ space: 16 }) {
+            Image($r('app.media.no_icon'))
+              .width(68)
+              .height(68)
+              .objectFit(ImageFit.Contain)
+              .opacity(0.65)
 
-          Text('应用列表为空')
-            .fontSize(18)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().onSurface)
+            Text('应用列表为空')
+              .fontSize(18)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
 
-          Text('请点击下方按钮或前往底部「选项」页选择本地未加密的 .3ds、.cci、.cxi 或 .3dsx 合法备份文件。ROM 将按原始位置直接读取，不会复制进应用沙箱。')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontColor(this.p().onSurfaceVariant)
-            .textAlign(TextAlign.Center)
-            .width('82%')
+            Text('请点击右下角「+」按钮或下方按钮选择本地未加密的 .3ds、.cci、.cxi 或 .3dsx 合法备份文件。ROM 将按原始位置直接读取，不会复制进应用沙箱。')
+              .fontSize(14)
+              .lineHeight(21)
+              .fontColor(this.p().onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .width('82%')
 
-          Row({ space: 12 }) {
-            Button() {
-              Row({ space: 8 }) {
-                if (this.isImporting) {
-                  LoadingProgress()
-                    .width(16)
-                    .height(16)
-                    .color(this.p().onPrimary)
-                } else {
-                  Image($r('app.media.ic_add'))
-                    .width(20)
-                    .height(20)
-                    .fillColor(this.p().onPrimary)
+            Row({ space: 12 }) {
+              Button() {
+                Row({ space: 8 }) {
+                  if (this.isImporting) {
+                    LoadingProgress()
+                      .width(16)
+                      .height(16)
+                      .color(this.p().onPrimary)
+                  } else {
+                    Image($r('app.media.ic_add'))
+                      .width(20)
+                      .height(20)
+                      .fillColor(this.p().onPrimary)
+                  }
+                  Text(this.isImporting ? '正在导入...' : '添加应用')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.p().onPrimary)
                 }
-                Text(this.isImporting ? '正在导入...' : '添加应用')
+                .padding({ left: 20, right: 22 })
+              }
+              .type(ButtonType.Capsule)
+              .height(42)
+              .backgroundColor(this.p().primary)
+              .enabled(!this.isImporting)
+              .onClick(() => {
+                this.handleImportRom();
+              })
+
+              if (this.sandboxRoms.length > 0) {
+                Button(`沙箱测试 (${this.sandboxRoms.length})`)
+                  .type(ButtonType.Capsule)
+                  .height(42)
+                  .padding({ left: 18, right: 18 })
                   .fontSize(14)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().onPrimary)
+                  .fontColor(this.p().onSecondaryContainer)
+                  .backgroundColor(this.p().secondaryContainer)
+                  .onClick(() => {
+                    this.showSandboxSheet = true;
+                  })
               }
-              .padding({ left: 20, right: 22 })
             }
-            .type(ButtonType.Capsule)
-            .height(42)
-            .backgroundColor(this.p().primary)
-            .enabled(!this.isImporting)
-            .onClick(() => {
-              this.handleImportRom();
-            })
-
-            if (this.sandboxRoms.length > 0) {
-              Button(`沙箱测试 (${this.sandboxRoms.length})`)
-                .type(ButtonType.Capsule)
-                .height(42)
-                .padding({ left: 18, right: 18 })
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.p().onSecondaryContainer)
-                .backgroundColor(this.p().secondaryContainer)
-                .onClick(() => {
-                  this.showSandboxSheet = true;
-                })
-            }
+            .margin({ top: 4 })
           }
-          .margin({ top: 4 })
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .padding({ left: 16, right: 16, top: this.topAvoidVp, bottom: 24 })
+        } else {
+          List({ space: 10, scroller: this.gamesListScroller }) {
+            ForEach(this.homeEntries, (entry: GameEntry) => {
+              ListItem() {
+                GameCard({
+                  entry: entry,
+                  iconBroken: this.isIconBroken(entry.id),
+                  onLaunch: (target: GameEntry) => {
+                    this.handleLaunchEntry(target);
+                  },
+                  onLongPress: (target: GameEntry) => {
+                    this.openGameProperties(target);
+                  },
+                  onIconError: (id: string) => {
+                    this.markIconBroken(id);
+                  },
+                })
+              }
+            }, (entry: GameEntry) =>
+              `${entry.id}_${entry.uri}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ left: 10, right: 10, top: this.topAvoidVp + 12, bottom: 88 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
         }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ left: 16, right: 16, top: this.topAvoidVp, bottom: 24 })
-      } else {
-        List({ space: 10, scroller: this.gamesListScroller }) {
-          ForEach(this.homeEntries, (entry: GameEntry) => {
-            ListItem() {
-              GameCard({
-                entry: entry,
-                iconBroken: this.isIconBroken(entry.id),
-                onLaunch: (target: GameEntry) => {
-                  this.handleLaunchEntry(target);
-                },
-                onLongPress: (target: GameEntry) => {
-                  this.openGameProperties(target);
-                },
-                onIconError: (id: string) => {
-                  this.markIconBroken(id);
-                },
-              })
-            }
-          }, (entry: GameEntry) =>
-            `${entry.id}_${entry.uri}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
+      }
+      .onRefreshing(() => {
+        this.handleRefreshLibrary();
+      })
+      .width('100%')
+      .height('100%')
+
+      // Default-enabled floating action button (FAB) for quick ROM import
+      if (!this.isLoading) {
+        Button({ type: ButtonType.Normal }) {
+          if (this.isImporting) {
+            LoadingProgress()
+              .width(24)
+              .height(24)
+              .color(this.p().onPrimaryContainer)
+          } else {
+            Image($r('app.media.ic_add'))
+              .width(26)
+              .height(26)
+              .fillColor(this.p().onPrimaryContainer)
+          }
         }
-        .width('100%')
-        .height('100%')
-        .padding({ left: 10, right: 10, top: this.topAvoidVp + 12, bottom: 16 })
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
+        .width(56)
+        .height(56)
+        .borderRadius(16)
+        .backgroundColor(this.p().primaryContainer)
+        .shadow({ radius: 12, color: '#33000000', offsetX: 0, offsetY: 4 })
+        .margin({ right: 16, bottom: 16 })
+        .enabled(!this.isImporting)
+        .accessibilityText('添加应用')
+        .onClick(() => {
+          this.handleImportRom();
+        })
       }
     }
-    .onRefreshing(() => {
-      this.handleRefreshLibrary();
-    })
     .width('100%')
     .layoutWeight(1)
   }
@@ -897,7 +903,6 @@ struct Index {
       HomeOptionsView({
         gameCount: this.allEntries.length,
         sandboxCount: this.sandboxRoms.length,
-        saveSummaryText: this.saveSummaryText,
         isImporting: this.isImporting,
         topAvoidVp: this.topAvoidVp,
         onOpenSettings: () => {
@@ -906,14 +911,8 @@ struct Index {
         onImportRoms: () => {
           this.handleImportRom();
         },
-        onOpenSaveData: () => {
-          this.navigateToSettings();
-        },
         onOpenSandbox: () => {
           this.showSandboxSheet = true;
-        },
-        onOpenThemePicker: () => {
-          this.showThemeSheet = true;
         },
         onOpenAbout: () => {
           this.navigateToAbout();
@@ -1027,66 +1026,6 @@ struct Index {
   }
 
   @Builder
-  private themePickerSheetBuilder() {
-    Column({ space: 12 }) {
-      Text('选择主题配色')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.p().onSurface)
-        .width('100%')
-
-      Text('复刻 Android 原版 Material 3 主题色板，浅色与深色模式自动跟随系统切换。')
-        .fontSize(13)
-        .fontColor(this.p().onSurfaceVariant)
-        .width('100%')
-
-      List({ space: 6 }) {
-        ForEach(THEME_OPTIONS, (opt: ThemeOptionMeta) => {
-          ListItem() {
-            Row({ space: 14 }) {
-              Stack()
-                .width(26)
-                .height(26)
-                .borderRadius(13)
-                .backgroundColor(opt.swatchHex)
-                .border({ width: 1.5, color: this.p().outlineVariant })
-
-              Text(opt.label)
-                .fontSize(15)
-                .fontWeight(this.themeId === opt.id ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.p().onSurface)
-                .layoutWeight(1)
-
-              if (this.themeId === opt.id) {
-                Text('✓')
-                  .fontSize(17)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.p().primary)
-              }
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .borderRadius(12)
-            .backgroundColor(this.themeId === opt.id
-              ? this.p().secondaryContainer
-              : Color.Transparent)
-            .onClick(() => {
-              this.themeStore.setThemeId(opt.id as ThemeColorId).catch(() => {});
-              this.showThemeSheet = false;
-            })
-          }
-        }, (opt: ThemeOptionMeta) => opt.id)
-      }
-      .width('100%')
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: 16, right: 16, top: 16, bottom: 24 })
-    .backgroundColor(this.p().surface)
-  }
-
-  @Builder
   private sandboxSheetBuilder() {
     Column({ space: 12 }) {
       Text('沙箱测试文件')
@@ -1166,12 +1105,6 @@ struct Index {
       }
       .width('100%')
       .layoutWeight(1)
-      .bindSheet($$this.showThemeSheet, this.themePickerSheetBuilder(), {
-        height: SheetSize.MEDIUM,
-        showClose: false,
-        dragBar: true,
-        backgroundColor: this.p().surface,
-      })
 
       Column() {
         this.bottomNavigationBarBuilder()
