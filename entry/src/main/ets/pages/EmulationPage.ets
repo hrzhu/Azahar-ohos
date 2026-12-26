@@ -21,6 +21,12 @@ import {
 } from '../store/ControlPreferencesStore';
 import { GameLibraryStore } from '../store/GameLibraryStore';
 import {
+  APP_STORAGE_IS_DARK,
+  APP_STORAGE_THEME_ID,
+  getM3Palette,
+  M3Palette
+} from '../store/ThemeStore';
+import {
   EmulationStateValue,
   GraphicsBackendValue,
   LaunchErrorCodeValue,
@@ -36,7 +42,7 @@ import {
   isAsyncShaderEffective,
   isUriAccessErrorCode
 } from '../utils/NativeContract';
-import { openRomReadOnlyFd, OpenRomFdResult } from '../utils/RomManager';
+import { openRomReadOnlyFd, OpenRomFdResult, toDisplayImageUri } from '../utils/RomManager';
 import { EmulationRouteParams } from './Index';
 import { FpsOverlay } from '../components/FpsOverlay';
 import { InGameMenu } from '../components/InGameMenu';
@@ -98,7 +104,11 @@ class EmulationSurfaceController extends XComponentController {
 @Component
 struct EmulationPage {
   @State gameTitle: string = '素荣';
+  @State gameIconPath: string = '';
+  @State loadingIconBroken: boolean = false;
   @State activeBackend: number = GraphicsBackendValue.VULKAN;
+  @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
+  @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
   @State runnerState: number = EmulationStateValue.IDLE;
   @State isMuted: boolean = false;
   @State systemFps: number = 0;
@@ -277,6 +287,7 @@ struct EmulationPage {
         this.romUri = params.uri ?? '';
         this.romFileName = params.fileName ?? '';
         this.gameTitle = params.title !== undefined && params.title.length > 0 ? params.title : '素荣';
+        this.gameIconPath = params.iconCachePath ?? '';
         this.isSandbox = params.isSandbox === true;
         this.uriAuthPersisted = params.uriAuthPersisted === true;
       }
@@ -1334,6 +1345,39 @@ struct EmulationPage {
     }
   }
 
+  private p(): M3Palette {
+    return getM3Palette(this.themeId, this.isDark);
+  }
+
+  private confirmExitEmulation(): void {
+    if (this.saveStateBusy) {
+      this.showToast(this.getSaveStateBusyToast());
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '退出游戏',
+        message: '确定要关闭当前游戏并返回应用列表吗？未保存的进度将会丢失。',
+        autoCancel: true,
+        alignment: DialogAlignment.Center,
+        primaryButton: {
+          value: '取消',
+          fontColor: this.p().onSurfaceVariant,
+          action: () => {},
+        },
+        secondaryButton: {
+          value: '退出',
+          fontColor: this.p().error,
+          action: () => {
+            this.safeExit();
+          },
+        },
+      });
+    } catch {
+      this.safeExit();
+    }
+  }
+
   private isPaused(): boolean {
     return this.runnerState === EmulationStateValue.PAUSED;
   }
@@ -1388,7 +1432,7 @@ struct EmulationPage {
       })
 
       // Multi-touch virtual gamepad overlay (transparent pass-through on empty space)
-      if (this.isVirtualPadVisible()) {
+      if (this.isVirtualPadVisible() && this.isActiveSession()) {
         VirtualPad({
           isLandscape: this.isLandscape,
           padOpacity: this.virtualPadOpacity,
@@ -1398,11 +1442,74 @@ struct EmulationPage {
           leftAvoidVp: this.leftAvoidVp,
           rightAvoidVp: this.rightAvoidVp,
           interactive: !this.menuVisible,
+          onSwapScreen: () => {
+            this.handleSwapScreenToggle();
+          },
         })
       }
 
-      // Top-left lightweight FPS & backend overlay pill
-      if (this.showFpsOverlay) {
+      // Android fragment_emulation.xml #loading_indicator Material 3 Loading Card
+      if (!this.isActiveSession() && !this.errorDialogOpen && !this.isExiting) {
+        Stack({ alignContent: Alignment.Center }) {
+          Row({ space: 18 }) {
+            if (this.gameIconPath.length > 0 && !this.loadingIconBroken) {
+              Image(toDisplayImageUri(this.gameIconPath))
+                .width(64)
+                .height(64)
+                .borderRadius(12)
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(this.p().surfaceVariant)
+                .onError(() => {
+                  this.loadingIconBroken = true;
+                })
+            } else {
+              Image($r('app.media.no_icon'))
+                .width(64)
+                .height(64)
+                .borderRadius(12)
+                .objectFit(ImageFit.Contain)
+                .padding(6)
+                .backgroundColor(this.p().surfaceVariant)
+            }
+
+            Column({ space: 6 }) {
+              Text(this.gameTitle)
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().onSurface)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width(196)
+
+              Text(this.statusText.length > 0 ? this.statusText : '正在加载...')
+                .fontSize(13)
+                .fontColor(this.p().onSurfaceVariant)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width(196)
+
+              LoadingProgress()
+                .width(24)
+                .height(24)
+                .color(this.p().primary)
+                .margin({ top: 4 })
+            }
+            .alignItems(HorizontalAlign.Start)
+          }
+          .padding(22)
+          .borderRadius(16)
+          .backgroundColor(this.p().surface)
+          .border({ width: 1, color: this.p().outlineVariant })
+          .shadow({ radius: 20, color: '#40000000', offsetX: 0, offsetY: 4 })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .focusable(false)
+      }
+
+      // Top-left lightweight FPS & backend shadowed text (Android performance_overlay_show_text)
+      if (this.showFpsOverlay && this.isActiveSession()) {
         Column() {
           FpsOverlay({
             gameFps: this.gameFps,
@@ -1416,50 +1523,54 @@ struct EmulationPage {
         .focusable(false)
       }
 
-      // Top-right non-intrusive floating controls (menu trigger + single-screen swap button)
+      // Top-right subtle drawer trigger button (in addition to system back-swipe gesture)
       if (!this.menuVisible) {
         Row({ space: 8 }) {
           if (this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
-            Button(this.swapScreen ? '切上屏' : '切下屏')
-              .type(ButtonType.Capsule)
-              .height(34)
-              .padding({ left: 12, right: 12 })
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#F2FFFFFF')
-              .backgroundColor('#8814161A')
-              .border({ width: 1, color: '#33FFFFFF' })
-              .focusable(false)
-              .accessibilityText('切换主副屏幕')
-              .onClick(() => {
-                this.handleSwapScreenToggle();
-              })
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.ic_splitscreen'))
+                .width(18)
+                .height(18)
+                .fillColor('#F2FFFFFF')
+                .focusable(false)
+            }
+            .width(34)
+            .height(34)
+            .backgroundColor('#6614161A')
+            .border({ width: 0.8, color: '#33FFFFFF' })
+            .focusable(false)
+            .accessibilityText('切换主副屏幕')
+            .onClick(() => {
+              this.handleSwapScreenToggle();
+            })
           }
 
           Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.gearshape'))
-              .fontSize(19)
-              .fontColor(['#F2FFFFFF'])
+            Image($r('app.media.ic_settings'))
+              .width(18)
+              .height(18)
+              .fillColor('#F2FFFFFF')
               .focusable(false)
           }
-          .width(36)
-          .height(36)
-          .backgroundColor('#8814161A')
-          .border({ width: 1, color: '#33FFFFFF' })
+          .width(34)
+          .height(34)
+          .backgroundColor('#6614161A')
+          .border({ width: 0.8, color: '#33FFFFFF' })
           .focusable(false)
-          .accessibilityText('打开游戏菜单')
+          .accessibilityText('打开游戏内抽屉菜单')
           .onClick(() => {
             this.openMenuAndPause();
           })
         }
-        .position({ right: this.rightAvoidVp + 18, top: this.getTopBarOffsetVp(36) })
+        .position({ right: this.rightAvoidVp + 18, top: this.getTopBarOffsetVp(34) })
         .focusable(false)
       }
 
-      // In-game floating menu (2-slot save states, display/input quick toggles, gamepad mapping)
+      // Left-side Material 3 In-Game Navigation Drawer
       if (this.menuVisible) {
         InGameMenu({
           gameTitle: this.gameTitle,
+          gameIconPath: this.gameIconPath,
           isLandscape: this.isLandscape,
           isPaused: this.isPaused(),
           isActiveSession: this.isActiveSession(),
@@ -1477,6 +1588,7 @@ struct EmulationPage {
           asyncShaderCompilation: this.asyncShaderCompilation,
           topAvoidVp: this.topAvoidVp,
           bottomAvoidVp: this.bottomAvoidVp,
+          leftAvoidVp: this.leftAvoidVp,
           rightAvoidVp: this.rightAvoidVp,
           saveSlots: this.saveSlots,
           saveStateBusy: this.saveStateBusy,
@@ -1498,11 +1610,7 @@ struct EmulationPage {
             this.confirmRestartEmulation();
           },
           onExit: () => {
-            if (this.saveStateBusy) {
-              this.showToast(this.getSaveStateBusyToast());
-              return;
-            }
-            this.safeExit();
+            this.confirmExitEmulation();
           },
           onSaveSlot: (slot: number, overwrite: boolean) => {
             this.handleSaveSlotRequest(slot, overwrite);

@@ -6,6 +6,12 @@ import {
   SaveStateSlotInfo
 } from 'libentry.so';
 import {
+  APP_STORAGE_IS_DARK,
+  APP_STORAGE_THEME_ID,
+  getM3Palette,
+  M3Palette
+} from '../store/ThemeStore';
+import {
   ALL_3DS_BUTTONS,
   COMMON_GAMEPAD_KEY_CODES,
   GraphicsBackendValue,
@@ -15,6 +21,7 @@ import {
   getButton3DSLabel,
   getGamepadKeyLabel
 } from '../utils/NativeContract';
+import { toDisplayImageUri } from '../utils/RomManager';
 
 function padTwo(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -33,9 +40,14 @@ function formatSlotTimestamp(timestampMs: number): string {
   return `${month}-${day} ${hour}:${min}:${sec}`;
 }
 
+/**
+ * Left-side Material 3 Navigation Drawer modeled on upstream fragment_emulation.xml
+ * (NavigationView + header_in_game.xml + menu_in_game.xml).
+ */
 @Component
 export struct InGameMenu {
   @Prop gameTitle: string = '素荣';
+  @Prop gameIconPath: string = '';
   @Prop isLandscape: boolean = false;
   @Prop isPaused: boolean = true;
   @Prop isActiveSession: boolean = false;
@@ -53,6 +65,7 @@ export struct InGameMenu {
   @Prop asyncShaderCompilation: boolean = false;
   @Prop topAvoidVp: number = 12;
   @Prop bottomAvoidVp: number = 8;
+  @Prop leftAvoidVp: number = 12;
   @Prop rightAvoidVp: number = 12;
 
   @Prop saveSlots: SaveStateSlotInfo[] = [];
@@ -65,6 +78,12 @@ export struct InGameMenu {
   @Prop gamepadBindings: GamepadButtonBinding[] = [];
   @Prop showGamepadMappingModal: boolean = false;
   @Prop capturingForButton: number = -1;
+
+  @State expandedSection: string = 'savestates'; // '' | 'savestates' | 'overlay' | 'layout' | 'graphics'
+  @State iconLoadFailed: boolean = false;
+
+  @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
+  @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   onResume: () => void = () => {};
   onTogglePause: () => void = () => {};
@@ -90,6 +109,14 @@ export struct InGameMenu {
   onAssignGamepadKey: (keyCode: number, button3ds: number) => void = () => {};
   onResetGamepadMapping: () => void = () => {};
 
+  private p(): M3Palette {
+    return getM3Palette(this.themeId, this.isDark);
+  }
+
+  private toggleSection(section: string): void {
+    this.expandedSection = this.expandedSection === section ? '' : section;
+  }
+
   private getBoundKeysText(button3ds: number): string {
     const labels: string[] = [];
     for (let i: number = 0; i < this.gamepadBindings.length; i++) {
@@ -102,13 +129,13 @@ export struct InGameMenu {
 
   private getGamepadSummaryText(): string {
     if (!this.gamepadAvailable) {
-      return 'API 20 兼容模式：当前系统不支持 Game Controller Kit（已优雅降级）';
+      return 'API 20 兼容模式：当前系统不支持 Game Controller Kit';
     }
     if (this.gamepadConnectedCount > 0) {
       const name: string = this.activeGamepadName.length > 0 ? this.activeGamepadName : '物理手柄';
       return `已连接 · ${name}` + (this.gamepadConnectedCount > 1 ? `（共 ${this.gamepadConnectedCount} 台）` : '');
     }
-    return '未连接物理手柄（支持蓝牙 / USB 手柄即连即用）';
+    return '未连接物理手柄（蓝牙 / USB 即连即用）';
   }
 
   private isKeyBoundToButton(keyCode: number, button3ds: number): boolean {
@@ -118,23 +145,6 @@ export struct InGameMenu {
       }
     }
     return false;
-  }
-
-  private getSaveStateSectionSubtitle(): string {
-    if (!this.saveStateBusy) {
-      return '槽位 1 ~ 2';
-    }
-    const slotSuffix: string = this.saveStateActiveSlot > 0 ? `槽位 ${this.saveStateActiveSlot}` : '';
-    if (this.saveStateOp === 'saving') {
-      return `正在保存${slotSuffix}...`;
-    }
-    if (this.saveStateOp === 'loading') {
-      return `正在读取${slotSuffix}...`;
-    }
-    if (this.saveStateOp === 'deleting') {
-      return `正在删除${slotSuffix}...`;
-    }
-    return '处理中...';
   }
 
   private getSlotActiveStatusText(): string {
@@ -157,51 +167,90 @@ export struct InGameMenu {
     return '保存中';
   }
 
+  // --------------------------------------------------------------------------
+  // Drawer Item Builders
+  // --------------------------------------------------------------------------
   @Builder
-  private sectionTitleBuilder(title: string, subtitle?: string, highlightSubtitle: boolean = false) {
-    Row() {
-      Text(title)
-        .fontSize(13)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.azahar_text_secondary'))
-      Blank()
-      if (subtitle !== undefined && subtitle.length > 0) {
-        Text(subtitle)
-          .fontSize(11)
-          .fontWeight(highlightSubtitle ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(highlightSubtitle
-            ? $r('app.color.azahar_accent')
-            : $r('app.color.azahar_text_tertiary'))
+  private drawerActionRowBuilder(
+    icon: Resource,
+    label: string,
+    trailingText: string,
+    highlighted: boolean,
+    isDanger: boolean,
+    enabled: boolean,
+    onTap: () => void
+  ) {
+    Row({ space: 14 }) {
+      Image(icon)
+        .width(22)
+        .height(22)
+        .fillColor(isDanger
+          ? this.p().error
+          : (highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant))
+
+      Text(label)
+        .fontSize(14)
+        .fontWeight(highlighted ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(isDanger
+          ? this.p().error
+          : (highlighted ? this.p().onSecondaryContainer : this.p().onSurface))
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+      if (trailingText.length > 0) {
+        Text(trailingText)
+          .fontSize(12)
+          .fontColor(highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant)
       }
     }
     .width('100%')
-    .padding({ left: 4, right: 4, top: 4, bottom: 2 })
+    .height(48)
+    .padding({ left: 16, right: 16 })
+    .borderRadius(24)
+    .backgroundColor(highlighted ? this.p().secondaryContainer : Color.Transparent)
+    .opacity(enabled ? 1.0 : 0.45)
+    .stateStyles({
+      pressed: {
+        .backgroundColor(highlighted ? this.p().secondaryContainer : this.p().surfacePressed)
+      },
+      normal: {
+        .backgroundColor(highlighted ? this.p().secondaryContainer : Color.Transparent)
+      }
+    })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      if (enabled) {
+        onTap();
+      }
+    })
   }
 
   @Builder
-  private toggleRowBuilder(
+  private inlineSwitchRowBuilder(
     title: string,
     subtitle: string,
     isOn: boolean,
     onChange: (value: boolean) => void
   ) {
-    Row({ space: 12 }) {
+    Row({ space: 10 }) {
       Column({ space: 2 }) {
         Text(title)
-          .fontSize(14)
+          .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.azahar_text_primary'))
+          .fontColor(this.p().onSurface)
         if (subtitle.length > 0) {
           Text(subtitle)
             .fontSize(11)
-            .fontColor($r('app.color.azahar_text_secondary'))
+            .lineHeight(15)
+            .fontColor(this.p().onSurfaceVariant)
         }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor($r('app.color.azahar_accent'))
+        .selectedColor(this.p().primary)
         .onChange((checked: boolean) => {
           onChange(checked);
         })
@@ -217,13 +266,13 @@ export struct InGameMenu {
       .type(ButtonType.Capsule)
       .height(32)
       .fontSize(12)
-      .fontWeight(this.currentLayoutMode === mode ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.currentLayoutMode === mode
-        ? Color.White
-        : $r('app.color.azahar_text_primary'))
-      .backgroundColor(this.currentLayoutMode === mode
-        ? $r('app.color.azahar_accent')
-        : $r('app.color.azahar_input_bg'))
+      .fontWeight(this.currentLayoutMode === mode ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.currentLayoutMode === mode ? this.p().onPrimary : this.p().onSurface)
+      .backgroundColor(this.currentLayoutMode === mode ? this.p().primary : this.p().surface)
+      .border({
+        width: this.currentLayoutMode === mode ? 0 : 1,
+        color: this.p().outlineVariant,
+      })
       .layoutWeight(1)
       .onClick(() => {
         this.onSelectLayoutMode(mode);
@@ -233,78 +282,55 @@ export struct InGameMenu {
   @Builder
   private saveSlotRowBuilder(info: SaveStateSlotInfo) {
     Row({ space: 8 }) {
-      // Slot badge
-      Stack({ alignContent: Alignment.Center }) {
-        Text(`${info.slot}`)
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(info.exists
-            ? (info.status === 'outdated' ? $r('app.color.azahar_warning') : $r('app.color.azahar_accent'))
-            : $r('app.color.azahar_text_tertiary'))
-      }
-      .width(30)
-      .height(30)
-      .borderRadius(8)
-      .backgroundColor(info.exists
-        ? (info.status === 'outdated' ? $r('app.color.azahar_warning_soft') : $r('app.color.azahar_accent_soft'))
-        : $r('app.color.azahar_input_bg'))
-
-      // Slot metadata
       Column({ space: 2 }) {
         Text(`槽位 ${info.slot}`)
           .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.azahar_text_primary'))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.p().onSurface)
 
         if (this.saveStateBusy && this.saveStateActiveSlot === info.slot) {
           Text(this.getSlotActiveStatusText())
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_accent'))
+            .fontColor(this.p().primary)
         } else if (!info.exists) {
           Text('空槽位')
             .fontSize(11)
-            .fontColor($r('app.color.azahar_text_tertiary'))
+            .fontColor(this.p().outline)
         } else if (info.status === 'outdated') {
-          Text('版本不兼容 (outdated)')
+          Text('版本不兼容')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_warning'))
+            .fontColor(this.p().warning)
         } else {
           Text(formatSlotTimestamp(info.timestampMs))
             .fontSize(11)
-            .fontColor($r('app.color.azahar_text_secondary'))
+            .fontColor(this.p().onSurfaceVariant)
         }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      // Slot actions or inline loading indicator
       if (this.saveStateBusy && this.saveStateActiveSlot === info.slot) {
-        Row({ space: 6 }) {
+        Row({ space: 5 }) {
           LoadingProgress()
-            .width(18)
-            .height(18)
-            .color($r('app.color.azahar_accent'))
+            .width(16)
+            .height(16)
+            .color(this.p().primary)
           Text(this.getSlotActiveBadgeText())
-            .fontSize(12)
+            .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_accent'))
+            .fontColor(this.p().primary)
         }
-        .height(28)
-        .padding({ left: 6, right: 4 })
-        .alignItems(VerticalAlign.Center)
-        .accessibilityGroup(true)
-        .accessibilityText(`槽位 ${info.slot}${this.getSlotActiveStatusText()}`)
       } else {
         Button('保存')
           .type(ButtonType.Capsule)
           .height(28)
           .padding({ left: 10, right: 10 })
           .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Color.White)
-          .backgroundColor($r('app.color.azahar_accent'))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.p().onPrimary)
+          .backgroundColor(this.p().primary)
           .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching)
           .onClick(() => {
             this.onSaveSlot(info.slot, info.exists);
@@ -317,273 +343,174 @@ export struct InGameMenu {
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
           .fontColor(info.exists && info.status !== 'outdated'
-            ? $r('app.color.azahar_accent')
-            : $r('app.color.azahar_text_tertiary'))
-          .backgroundColor($r('app.color.azahar_input_bg'))
+            ? this.p().onSecondaryContainer
+            : this.p().outline)
+          .backgroundColor(this.p().surface)
+          .border({ width: 1, color: this.p().outlineVariant })
           .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching && info.exists && info.status !== 'outdated')
           .onClick(() => {
             this.onLoadSlot(info.slot);
           })
 
         if (info.exists) {
-          Button('删')
-            .type(ButtonType.Circle)
-            .width(28)
-            .height(28)
-            .fontSize(11)
-            .fontColor($r('app.color.azahar_danger'))
-            .backgroundColor($r('app.color.azahar_danger_soft'))
-            .enabled(!this.saveStateBusy)
-            .accessibilityText(`删除槽位 ${info.slot} 存档`)
-            .onClick(() => {
-              this.onDeleteSlot(info.slot);
-            })
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.ic_delete'))
+              .width(14)
+              .height(14)
+              .fillColor(this.p().onErrorContainer)
+          }
+          .width(28)
+          .height(28)
+          .backgroundColor(this.p().errorContainer)
+          .enabled(!this.saveStateBusy)
+          .accessibilityText(`删除槽位 ${info.slot} 存档`)
+          .onClick(() => {
+            this.onDeleteSlot(info.slot);
+          })
         }
       }
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
     .borderRadius(12)
-    .backgroundColor($r('app.color.azahar_card_bg'))
+    .backgroundColor(this.p().surface)
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  private mainMenuContentBuilder() {
-    Column({ space: 10 }) {
-      // Header bar
-      Row({ space: 10 }) {
+  private mainDrawerContentBuilder() {
+    Column({ space: 6 }) {
+      // Header matching upstream header_in_game.xml (48x48 game icon + title)
+      Row({ space: 14 }) {
+        if (this.gameIconPath.length > 0 && !this.iconLoadFailed) {
+          Image(toDisplayImageUri(this.gameIconPath))
+            .width(48)
+            .height(48)
+            .borderRadius(10)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(this.p().surfaceVariant)
+            .onError(() => {
+              this.iconLoadFailed = true;
+            })
+        } else {
+          Image($r('app.media.no_icon'))
+            .width(48)
+            .height(48)
+            .borderRadius(10)
+            .objectFit(ImageFit.Contain)
+            .padding(4)
+            .backgroundColor(this.p().surfaceVariant)
+        }
+
         Column({ space: 2 }) {
           Text(this.gameTitle)
-            .fontSize(17)
+            .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.azahar_text_primary'))
+            .fontColor(this.p().onSurface)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 6 }) {
-            Text(this.isPaused ? '已暂停' : '运行中')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.isPaused ? $r('app.color.azahar_warning') : $r('app.color.azahar_accent'))
-            Text('·')
-              .fontSize(11)
-              .fontColor($r('app.color.azahar_text_tertiary'))
-            Text(getBackendShortLabel(this.activeBackend))
-              .fontSize(11)
-              .fontColor($r('app.color.azahar_text_secondary'))
-          }
+
+          Text(`${this.isPaused ? '已暂停' : '运行中'} · ${getBackendShortLabel(this.activeBackend)}`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().primary)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-
-        Button({ type: ButtonType.Circle }) {
-          Text('✕')
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.azahar_text_secondary'))
-        }
-        .width(34)
-        .height(34)
-        .backgroundColor($r('app.color.azahar_input_bg'))
-        .enabled(!this.saveStateBusy)
-        .accessibilityText('关闭菜单并继续游戏')
-        .onClick(() => {
-          this.onResume();
-        })
       }
       .width('100%')
-      .padding({ left: 4, right: 4, bottom: 2 })
+      .padding({ left: 12, right: 12, top: 6, bottom: 10 })
+
+      Divider().color(this.p().outlineVariant).margin({ left: 12, right: 12 })
 
       Scroll() {
-        Column({ space: 12 }) {
-          // 1. Emulation Controls
-          Column({ space: 8 }) {
-            this.sectionTitleBuilder('模拟控制')
+        Column({ space: 2 }) {
+          // 1. Primary Resume item (active Material 3 pill)
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_play'),
+            '继续模拟',
+            '',
+            true,
+            false,
+            !this.saveStateBusy,
+            () => {
+              this.onResume();
+            }
+          )
 
-            Button('继续游戏')
-              .type(ButtonType.Capsule)
-              .width('100%')
-              .height(42)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Color.White)
-              .backgroundColor($r('app.color.azahar_accent'))
-              .enabled(!this.saveStateBusy)
-              .onClick(() => {
-                this.onResume();
-              })
+          // 2. Pause / Unpause
+          this.drawerActionRowBuilder(
+            this.isPaused ? $r('app.media.ic_play') : $r('app.media.ic_pause'),
+            this.isPaused ? '恢复运行' : '暂停模拟',
+            '',
+            false,
+            false,
+            !this.saveStateBusy && this.isActiveSession && !this.isLaunching,
+            () => {
+              this.onTogglePause();
+            }
+          )
 
-            Row({ space: 8 }) {
-              Button(this.isPaused ? '恢复运行' : '暂停模拟')
-                .type(ButtonType.Capsule)
-                .height(36)
-                .fontSize(13)
-                .fontColor($r('app.color.azahar_text_primary'))
-                .backgroundColor($r('app.color.azahar_card_bg'))
-                .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching)
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.onTogglePause();
-                })
+          // 3. Save States accordion (Slots 1 ~ 2)
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_save'),
+            '即时存档',
+            this.expandedSection === 'savestates' ? '▲' : '槽位 1~2 ▼',
+            false,
+            false,
+            true,
+            () => {
+              this.toggleSection('savestates');
+            }
+          )
 
-              Button('重启游戏')
-                .type(ButtonType.Capsule)
-                .height(36)
-                .fontSize(13)
-                .fontColor($r('app.color.azahar_text_primary'))
-                .backgroundColor($r('app.color.azahar_card_bg'))
-                .enabled(!this.saveStateBusy && !this.isLaunching)
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.onRestart();
-                })
-
-              Button('退出到游戏库')
-                .type(ButtonType.Capsule)
-                .height(36)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_danger'))
-                .backgroundColor($r('app.color.azahar_danger_soft'))
-                .enabled(!this.saveStateBusy)
-                .layoutWeight(1.2)
-                .onClick(() => {
-                  this.onExit();
-                })
+          if (this.expandedSection === 'savestates') {
+            Column({ space: 6 }) {
+              ForEach(this.saveSlots, (slot: SaveStateSlotInfo) => {
+                this.saveSlotRowBuilder(slot)
+              }, (slot: SaveStateSlotInfo) => `${slot.slot}_${slot.exists}_${slot.timestampMs}_${slot.status}`)
             }
             .width('100%')
+            .padding(8)
+            .borderRadius(14)
+            .backgroundColor(this.p().surfaceVariant)
+            .margin({ top: 2, bottom: 4 })
           }
-          .width('100%')
 
-          // 2. Save States (Slots 1 ~ 2)
-          Column({ space: 6 }) {
-            this.sectionTitleBuilder('即时存档', this.getSaveStateSectionSubtitle(), this.saveStateBusy)
+          // 4. Overlay & Gamepad Controls accordion
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_controller_outline'),
+            '操控覆盖层与手柄',
+            this.expandedSection === 'overlay' ? '▲' : '▼',
+            false,
+            false,
+            true,
+            () => {
+              this.toggleSection('overlay');
+            }
+          )
 
-            ForEach(this.saveSlots, (slot: SaveStateSlotInfo) => {
-              this.saveSlotRowBuilder(slot)
-            }, (slot: SaveStateSlotInfo) => `${slot.slot}_${slot.exists}_${slot.timestampMs}_${slot.status}`)
-          }
-          .width('100%')
-
-          // 3. Display & Quick Toggles
-          Column({ space: 8 }) {
-            this.sectionTitleBuilder('画面与快捷开关')
-
-            Column({ space: 10 }) {
-              // Dual-screen layout presets
-              Column({ space: 6 }) {
-                Text(this.isLandscape ? '横屏双屏布局' : '竖屏双屏布局')
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.azahar_text_primary'))
-                  .width('100%')
-
-                Row({ space: 6 }) {
-                  this.layoutChipBuilder('自动', ScreenLayoutModeValue.AUTO)
-                  this.layoutChipBuilder('竖屏上下', ScreenLayoutModeValue.PORTRAIT_STACKED)
-                }
-                .width('100%')
-
-                Row({ space: 6 }) {
-                  this.layoutChipBuilder('横屏并排', ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE)
-                  this.layoutChipBuilder('单屏聚焦', ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN)
-                }
-                .width('100%')
-              }
-              .width('100%')
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '主副屏互换',
-                '交换上屏与下屏位置（单屏聚焦下切换显示屏幕）',
-                this.swapScreen,
-                (checked: boolean) => {
-                  this.onToggleSwapScreen(checked);
-                }
-              )
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Graphics backend selector
-              Column({ space: 6 }) {
-                Text('图形渲染后端（切换将安全重启画面）')
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.azahar_text_primary'))
-                  .width('100%')
-
-                Row({ space: 8 }) {
-                  Button('Vulkan')
-                    .type(ButtonType.Capsule)
-                    .height(34)
-                    .fontSize(13)
-                    .fontWeight(this.activeBackend === GraphicsBackendValue.VULKAN
-                      ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.activeBackend === GraphicsBackendValue.VULKAN
-                      ? Color.White : $r('app.color.azahar_text_primary'))
-                    .backgroundColor(this.activeBackend === GraphicsBackendValue.VULKAN
-                      ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
-                    .enabled(!this.saveStateBusy && !this.isLaunching)
-                    .layoutWeight(1)
-                    .onClick(() => {
-                      this.onSwitchBackend(GraphicsBackendValue.VULKAN);
-                    })
-
-                  Button('OpenGL ES 3.2')
-                    .type(ButtonType.Capsule)
-                    .height(34)
-                    .fontSize(13)
-                    .fontWeight(this.activeBackend === GraphicsBackendValue.GLES
-                      ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.activeBackend === GraphicsBackendValue.GLES
-                      ? Color.White : $r('app.color.azahar_text_primary'))
-                    .backgroundColor(this.activeBackend === GraphicsBackendValue.GLES
-                      ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
-                    .enabled(!this.saveStateBusy && !this.isLaunching)
-                    .layoutWeight(1)
-                    .onClick(() => {
-                      this.onSwitchBackend(GraphicsBackendValue.GLES);
-                    })
-                }
-                .width('100%')
-              }
-              .width('100%')
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '音频静音',
-                '实时静音或恢复 OHAudio 游戏声音输出',
-                this.isMuted,
-                (checked: boolean) => {
-                  this.onToggleMute(checked);
-                }
-              )
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
+          if (this.expandedSection === 'overlay') {
+            Column({ space: 6 }) {
+              this.inlineSwitchRowBuilder(
                 '显示虚拟按键',
-                this.virtualPadAutoHidden ? '当前因连接物理手柄已自动隐藏，打开可手动重显' : '控制屏幕上虚拟手柄浮层的显隐',
+                this.virtualPadAutoHidden ? '已因手柄自动隐藏，打开可手动重显' : '',
                 this.virtualPadShown,
                 (checked: boolean) => {
                   this.onToggleVirtualPadVisible(checked);
                 }
               )
 
-              // Virtual pad opacity slider
-              Column({ space: 4 }) {
+              Column({ space: 2 }) {
                 Row() {
                   Text('虚拟按键不透明度')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
+                    .fontSize(12)
+                    .fontColor(this.p().onSurface)
                   Blank()
                   Text(`${Math.round(this.virtualPadOpacity * 100)}%`)
                     .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_accent'))
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.p().primary)
                 }
                 .width('100%')
 
@@ -595,55 +522,186 @@ export struct InGameMenu {
                   style: SliderStyle.OutSet,
                 })
                   .width('100%')
-                  .blockColor($r('app.color.azahar_accent'))
-                  .selectedColor($r('app.color.azahar_accent'))
-                  .trackColor($r('app.color.azahar_input_bg'))
-                  .onChange((value: number) => {
-                    this.onChangePadOpacity(value / 100);
+                  .blockColor(this.p().primary)
+                  .selectedColor(this.p().primary)
+                  .trackColor(this.p().surface)
+                  .onChange((val: number) => {
+                    this.onChangePadOpacity(val / 100);
                   })
               }
               .width('100%')
 
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
+              this.inlineSwitchRowBuilder(
                 '触感反馈',
-                '按下虚拟按键时提供轻震动反馈',
+                '',
                 this.hapticFeedbackEnabled,
                 (checked: boolean) => {
                   this.onToggleHaptic(checked);
                 }
               )
 
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '连接手柄自动隐藏虚拟按键',
-                '检测到物理手柄操作时自动隐藏虚拟浮层',
+              this.inlineSwitchRowBuilder(
+                '连接手柄自动隐藏',
+                '',
                 this.autoHidePadOnGamepad,
                 (checked: boolean) => {
                   this.onToggleAutoHideGamepad(checked);
                 }
               )
 
-              Divider().color($r('app.color.azahar_divider'))
+              Text(this.getGamepadSummaryText())
+                .fontSize(11)
+                .fontColor(this.p().onSurfaceVariant)
+                .width('100%')
+                .padding({ top: 2 })
 
-              this.toggleRowBuilder(
-                '显示 FPS 浮窗',
-                '在角落轻量显示游戏帧率、速度与渲染后端',
+              Button('手柄键位映射')
+                .type(ButtonType.Capsule)
+                .width('100%')
+                .height(34)
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.p().onSecondaryContainer)
+                .backgroundColor(this.p().secondaryContainer)
+                .onClick(() => {
+                  this.onOpenGamepadMapping();
+                })
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(14)
+            .backgroundColor(this.p().surfaceVariant)
+            .margin({ top: 2, bottom: 4 })
+          }
+
+          // 5. Screen Layout accordion
+          this.drawerActionRowBuilder(
+            this.isLandscape
+              ? $r('app.media.ic_fit_screen')
+              : $r('app.media.ic_portrait_fit_screen'),
+            this.isLandscape ? '横屏屏幕布局' : '竖屏屏幕布局',
+            this.expandedSection === 'layout' ? '▲' : '▼',
+            false,
+            false,
+            true,
+            () => {
+              this.toggleSection('layout');
+            }
+          )
+
+          if (this.expandedSection === 'layout') {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                this.layoutChipBuilder('自动', ScreenLayoutModeValue.AUTO)
+                this.layoutChipBuilder('竖屏上下', ScreenLayoutModeValue.PORTRAIT_STACKED)
+              }
+              .width('100%')
+
+              Row({ space: 6 }) {
+                this.layoutChipBuilder('横屏并排', ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE)
+                this.layoutChipBuilder('单屏聚焦', ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(14)
+            .backgroundColor(this.p().surfaceVariant)
+            .margin({ top: 2, bottom: 4 })
+          }
+
+          // 6. Swap Screens quick toggle
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_splitscreen'),
+            '交换主副屏幕',
+            this.swapScreen ? '已交换' : '',
+            false,
+            false,
+            true,
+            () => {
+              this.onToggleSwapScreen(!this.swapScreen);
+            }
+          )
+
+          // 7. Quick Graphics & Audio settings accordion
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_settings'),
+            '图形与音频设置',
+            this.expandedSection === 'graphics' ? '▲' : '▼',
+            false,
+            false,
+            true,
+            () => {
+              this.toggleSection('graphics');
+            }
+          )
+
+          if (this.expandedSection === 'graphics') {
+            Column({ space: 6 }) {
+              Text('图形 API（切换将安全重启画面）')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().onSurface)
+                .width('100%')
+
+              Row({ space: 6 }) {
+                Button('Vulkan')
+                  .type(ButtonType.Capsule)
+                  .height(32)
+                  .fontSize(12)
+                  .fontWeight(this.activeBackend === GraphicsBackendValue.VULKAN
+                    ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.activeBackend === GraphicsBackendValue.VULKAN
+                    ? this.p().onPrimary : this.p().onSurface)
+                  .backgroundColor(this.activeBackend === GraphicsBackendValue.VULKAN
+                    ? this.p().primary : this.p().surface)
+                  .enabled(!this.saveStateBusy && !this.isLaunching)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.onSwitchBackend(GraphicsBackendValue.VULKAN);
+                  })
+
+                Button('OpenGL ES 3.2')
+                  .type(ButtonType.Capsule)
+                  .height(32)
+                  .fontSize(12)
+                  .fontWeight(this.activeBackend === GraphicsBackendValue.GLES
+                    ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.activeBackend === GraphicsBackendValue.GLES
+                    ? this.p().onPrimary : this.p().onSurface)
+                  .backgroundColor(this.activeBackend === GraphicsBackendValue.GLES
+                    ? this.p().primary : this.p().surface)
+                  .enabled(!this.saveStateBusy && !this.isLaunching)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.onSwitchBackend(GraphicsBackendValue.GLES);
+                  })
+              }
+              .width('100%')
+
+              this.inlineSwitchRowBuilder(
+                '音频静音',
+                '',
+                this.isMuted,
+                (checked: boolean) => {
+                  this.onToggleMute(checked);
+                }
+              )
+
+              this.inlineSwitchRowBuilder(
+                '显示性能浮层',
+                '',
                 this.showFpsOverlay,
                 (checked: boolean) => {
                   this.onToggleShowFps(checked);
                 }
               )
 
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
+              this.inlineSwitchRowBuilder(
                 '异步着色器编译',
                 isAsyncShaderEffective(this.activeBackend)
-                  ? '减少新特效首次加载卡顿，首次触发时可能有极短暂画面闪烁；重启游戏后生效'
-                  : '仅对 Vulkan 生效，当前 OpenGL ES 后端下不启用；重启游戏后生效',
+                  ? '重启游戏后生效'
+                  : '仅 Vulkan 后端生效',
                 this.asyncShaderCompilation,
                 (checked: boolean) => {
                   this.onToggleAsyncShader(checked);
@@ -651,59 +709,46 @@ export struct InGameMenu {
               )
             }
             .width('100%')
-            .padding(12)
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
+            .padding(10)
+            .borderRadius(14)
+            .backgroundColor(this.p().surfaceVariant)
+            .margin({ top: 2, bottom: 4 })
           }
-          .width('100%')
 
-          // 4. Physical Gamepad Status & Key Mapping Entry
-          Column({ space: 6 }) {
-            this.sectionTitleBuilder('物理手柄')
+          Divider().color(this.p().outlineVariant).margin({ left: 12, right: 12, top: 6, bottom: 6 })
 
-            Column({ space: 10 }) {
-              Row({ space: 8 }) {
-                Stack()
-                  .width(8)
-                  .height(8)
-                  .borderRadius(4)
-                  .backgroundColor(this.gamepadConnectedCount > 0
-                    ? '#10B981'
-                    : (this.gamepadAvailable ? $r('app.color.azahar_text_tertiary') : $r('app.color.azahar_warning')))
-
-                Text(this.getGamepadSummaryText())
-                  .fontSize(13)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.azahar_text_primary'))
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              Button('手柄键位映射')
-                .type(ButtonType.Capsule)
-                .width('100%')
-                .height(36)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_accent'))
-                .backgroundColor($r('app.color.azahar_accent_soft'))
-                .onClick(() => {
-                  this.onOpenGamepadMapping();
-                })
+          // 8. Restart Game
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_restore'),
+            '重启游戏',
+            '',
+            false,
+            false,
+            !this.saveStateBusy && !this.isLaunching,
+            () => {
+              this.onRestart();
             }
-            .width('100%')
-            .padding(12)
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
-          .width('100%')
+          )
+
+          // 9. Exit Game
+          this.drawerActionRowBuilder(
+            $r('app.media.ic_exit'),
+            '退出游戏',
+            '',
+            false,
+            true,
+            !this.saveStateBusy,
+            () => {
+              this.onExit();
+            }
+          )
         }
         .width('100%')
-        .padding({ bottom: 12 })
+        .padding({ bottom: 16 })
       }
       .layoutWeight(1)
-      .scrollBar(BarState.Auto)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .height('100%')
@@ -712,32 +757,34 @@ export struct InGameMenu {
   @Builder
   private gamepadMappingContentBuilder() {
     Column({ space: 10 }) {
-      // Sub-panel Header
       Row({ space: 8 }) {
-        Button('‹ 返回')
-          .type(ButtonType.Capsule)
-          .height(32)
-          .padding({ left: 12, right: 12 })
-          .fontSize(13)
-          .fontColor($r('app.color.azahar_text_primary'))
-          .backgroundColor($r('app.color.azahar_input_bg'))
-          .onClick(() => {
-            this.onCloseGamepadMapping();
-          })
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_back'))
+            .width(20)
+            .height(20)
+            .fillColor(this.p().onSurface)
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('返回抽屉菜单')
+        .onClick(() => {
+          this.onCloseGamepadMapping();
+        })
 
         Text('手柄键位映射')
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.azahar_text_primary'))
+          .fontColor(this.p().onSurface)
           .layoutWeight(1)
 
-        Button('恢复默认')
+        Button('重置')
           .type(ButtonType.Capsule)
-          .height(32)
+          .height(30)
           .padding({ left: 12, right: 12 })
           .fontSize(12)
-          .fontColor($r('app.color.azahar_danger'))
-          .backgroundColor($r('app.color.azahar_danger_soft'))
+          .fontColor(this.p().onErrorContainer)
+          .backgroundColor(this.p().errorContainer)
           .onClick(() => {
             this.onResetGamepadMapping();
           })
@@ -745,47 +792,45 @@ export struct InGameMenu {
       .width('100%')
 
       if (this.capturingForButton >= 0) {
-        // Active binding picker + physical key capture banner
-        Column({ space: 10 }) {
+        Column({ space: 8 }) {
           Row() {
             Text(`正在绑定 3DS「${getButton3DSLabel(this.capturingForButton)}」`)
-              .fontSize(14)
+              .fontSize(13)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.azahar_accent'))
+              .fontColor(this.p().primary)
             Blank()
             Button('取消')
               .type(ButtonType.Capsule)
               .height(26)
               .padding({ left: 10, right: 10 })
               .fontSize(11)
-              .fontColor($r('app.color.azahar_text_secondary'))
-              .backgroundColor($r('app.color.azahar_input_bg'))
+              .fontColor(this.p().onSurfaceVariant)
+              .backgroundColor(this.p().surface)
               .onClick(() => {
                 this.onCancelCaptureButton();
               })
           }
           .width('100%')
 
-          Text('请直接按下物理手柄上的目标按键，或从下方常见手柄键位中点选：')
+          Text('按下物理手柄目标按键，或直接点选下方键位：')
             .fontSize(12)
-            .lineHeight(17)
-            .fontColor($r('app.color.azahar_text_secondary'))
+            .fontColor(this.p().onSurfaceVariant)
             .width('100%')
 
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
             ForEach(COMMON_GAMEPAD_KEY_CODES, (keyCode: number) => {
               Button(getGamepadKeyLabel(keyCode))
                 .type(ButtonType.Capsule)
-                .height(30)
+                .height(28)
                 .padding({ left: 10, right: 10 })
                 .margin({ right: 6, bottom: 6 })
                 .fontSize(11)
                 .fontWeight(this.isKeyBoundToButton(keyCode, this.capturingForButton)
                   ? FontWeight.Bold : FontWeight.Normal)
                 .fontColor(this.isKeyBoundToButton(keyCode, this.capturingForButton)
-                  ? Color.White : $r('app.color.azahar_text_primary'))
+                  ? this.p().onPrimary : this.p().onSurface)
                 .backgroundColor(this.isKeyBoundToButton(keyCode, this.capturingForButton)
-                  ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
+                  ? this.p().primary : this.p().surface)
                 .onClick(() => {
                   this.onAssignGamepadKey(keyCode, this.capturingForButton);
                 })
@@ -794,15 +839,16 @@ export struct InGameMenu {
           .width('100%')
         }
         .width('100%')
-        .padding(12)
-        .borderRadius(14)
-        .backgroundColor($r('app.color.azahar_card_bg'))
-        .border({ width: 1.5, color: $r('app.color.azahar_accent') })
+        .padding(10)
+        .borderRadius(12)
+        .backgroundColor(this.p().surfaceVariant)
+        .border({ width: 1.5, color: this.p().primary })
       } else {
-        Text('点击任意 3DS 按键即可重新绑定物理手柄键位，修改将实时保存。')
+        Text('点击任意 3DS 按键重新绑定物理手柄键位。')
           .fontSize(12)
-          .fontColor($r('app.color.azahar_text_secondary'))
+          .fontColor(this.p().onSurfaceVariant)
           .width('100%')
+          .padding({ left: 6, right: 6 })
       }
 
       Scroll() {
@@ -812,42 +858,43 @@ export struct InGameMenu {
               Text(getButton3DSLabel(btn))
                 .fontSize(14)
                 .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_text_primary'))
+                .fontColor(this.p().onSurface)
                 .layoutWeight(1)
 
               Text(this.getBoundKeysText(btn))
                 .fontSize(12)
                 .fontColor(this.capturingForButton === btn
-                  ? $r('app.color.azahar_accent')
-                  : $r('app.color.azahar_text_secondary'))
+                  ? this.p().onSecondaryContainer
+                  : this.p().onSurfaceVariant)
                 .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                 .borderRadius(10)
                 .backgroundColor(this.capturingForButton === btn
-                  ? $r('app.color.azahar_accent_soft')
-                  : $r('app.color.azahar_input_bg'))
+                  ? this.p().secondaryContainer
+                  : this.p().surfaceVariant)
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-            .borderRadius(12)
-            .backgroundColor($r('app.color.azahar_card_bg'))
+            .borderRadius(10)
+            .backgroundColor(this.p().surface)
+            .border({ width: 1, color: this.p().outlineVariant })
             .onClick(() => {
               this.onStartCaptureButton(btn);
             })
           }, (btn: number) => `map_${btn}`)
         }
         .width('100%')
-        .padding({ bottom: 12 })
+        .padding({ bottom: 14 })
       }
       .layoutWeight(1)
-      .scrollBar(BarState.Auto)
+      .scrollBar(BarState.Off)
     }
     .width('100%')
     .height('100%')
   }
 
   build() {
-    Stack({ alignContent: this.isLandscape ? Alignment.End : Alignment.Center }) {
-      // Translucent scrim backdrop: tap outside to dismiss & resume
+    Stack({ alignContent: Alignment.Start }) {
+      // Translucent scrim backdrop: tap outside to close drawer & resume
       Column()
         .width('100%')
         .height('100%')
@@ -863,30 +910,26 @@ export struct InGameMenu {
           }
         })
 
-      // Adaptive container: right drawer in landscape, centered rounded panel in portrait
+      // Left-anchored Material 3 Navigation Drawer
       Column() {
         if (this.showGamepadMappingModal) {
           this.gamepadMappingContentBuilder()
         } else {
-          this.mainMenuContentBuilder()
+          this.mainDrawerContentBuilder()
         }
       }
-      .width(this.isLandscape ? 390 : '92%')
-      .constraintSize(this.isLandscape
-        ? { maxWidth: '82%' }
-        : { maxWidth: 420, maxHeight: '84%' })
-      .height(this.isLandscape ? '100%' : '82%')
+      .width(304)
+      .constraintSize({ maxWidth: '84%' })
+      .height('100%')
       .padding({
-        left: 14,
-        right: this.isLandscape ? Math.max(14, this.rightAvoidVp) : 14,
-        top: this.isLandscape ? Math.max(14, this.topAvoidVp) : 16,
-        bottom: this.isLandscape ? Math.max(12, this.bottomAvoidVp) : 14,
+        left: Math.max(12, this.leftAvoidVp),
+        right: 12,
+        top: Math.max(16, this.topAvoidVp + 6),
+        bottom: Math.max(12, this.bottomAvoidVp),
       })
-      .borderRadius(this.isLandscape
-        ? { topLeft: 24, bottomLeft: 24 }
-        : 24)
-      .backgroundColor($r('app.color.azahar_page_bg'))
-      .shadow({ radius: 24, color: '#40000000', offsetX: 0, offsetY: 6 })
+      .borderRadius({ topRight: 20, bottomRight: 20 })
+      .backgroundColor(this.p().surface)
+      .shadow({ radius: 24, color: '#4D000000', offsetX: 4, offsetY: 0 })
     }
     .width('100%')
     .height('100%')

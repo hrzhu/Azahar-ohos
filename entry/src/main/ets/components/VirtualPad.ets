@@ -7,6 +7,11 @@ import { triggerLightHaptic } from '../utils/HapticUtil';
 
 const STICK_DEADZONE_RATIO: number = 0.08;
 
+/**
+ * Multi-touch virtual 3DS gamepad overlay rendered using upstream Android Azahar
+ * button/dpad/stick drawables (GPLv3+) with 8-way D-Pad sprite rotation matching
+ * InputOverlayDrawableDpad.kt.
+ */
 @Component
 export struct VirtualPad {
   @Prop isLandscape: boolean = false;
@@ -17,6 +22,8 @@ export struct VirtualPad {
   @Prop leftAvoidVp: number = 12;
   @Prop rightAvoidVp: number = 12;
   @Prop @Watch('onInteractiveChange') interactive: boolean = true;
+
+  onSwapScreen: () => void = () => {};
 
   // Circle Pad visual & finger state
   @State stickOffsetX: number = 0;
@@ -44,6 +51,7 @@ export struct VirtualPad {
   @State btnSelectPressed: boolean = false;
   @State btnStartPressed: boolean = false;
   @State btnHomePressed: boolean = false;
+  @State btnSwapPressed: boolean = false;
   @State isBlowing: boolean = false;
 
   aboutToDisappear(): void {
@@ -67,27 +75,32 @@ export struct VirtualPad {
     this.applySingleButton(Button3DSValue.SELECT, false);
     this.applySingleButton(Button3DSValue.START, false);
     this.applySingleButton(Button3DSValue.HOME, false);
+    this.btnSwapPressed = false;
     this.applyBlowState(false);
   }
 
   private getCirclePadSize(): number {
-    return this.isLandscape ? 108 : 116;
+    return this.isLandscape ? 104 : 112;
   }
 
   private getCirclePadKnobSize(): number {
-    return this.isLandscape ? 44 : 48;
+    return this.isLandscape ? 58 : 62;
   }
 
   private getDpadSize(): number {
-    return this.isLandscape ? 96 : 104;
+    return this.isLandscape ? 94 : 102;
   }
 
   private getAbxySize(): number {
-    return this.isLandscape ? 122 : 134;
+    return this.isLandscape ? 124 : 136;
   }
 
   private getAbxyButtonSize(): number {
-    return this.isLandscape ? 40 : 44;
+    return this.isLandscape ? 42 : 46;
+  }
+
+  private getUtilityCircleSize(): number {
+    return this.isLandscape ? 36 : 40;
   }
 
   private isTouchLifted(touchId: number, event: TouchEvent): boolean {
@@ -141,7 +154,7 @@ export struct VirtualPad {
     const padSize: number = this.getCirclePadSize();
     const knobSize: number = this.getCirclePadKnobSize();
     const center: number = padSize / 2;
-    const maxRadius: number = Math.max(1, (padSize - knobSize) / 2);
+    const maxRadius: number = Math.max(1, (padSize - knobSize * 0.65) / 2);
 
     let dx: number = localX - center;
     let dy: number = localY - center;
@@ -290,7 +303,6 @@ export struct VirtualPad {
       } else if (dx > axisThreshold) {
         right = true;
       }
-      // If near diagonal boundary without exceeding threshold, pick dominant axis
       if (!up && !down && !left && !right) {
         if (Math.abs(dx) >= Math.abs(dy)) {
           if (dx > 0) {
@@ -308,6 +320,60 @@ export struct VirtualPad {
       }
     }
     this.setDpadState(up, down, left, right);
+  }
+
+  /**
+   * Matches Android InputOverlayDrawableDpad.kt 8-way sprite selection & rotation.
+   */
+  private getDpadDrawable(): Resource {
+    const up: boolean = this.dpadUpPressed;
+    const down: boolean = this.dpadDownPressed;
+    const left: boolean = this.dpadLeftPressed;
+    const right: boolean = this.dpadRightPressed;
+
+    if ((up && left && !right) || (up && right && !left) ||
+      (down && left && !right) || (down && right && !left)) {
+      return $r('app.media.dpad_pressed_two_directions');
+    }
+    if (up || down || left || right) {
+      return $r('app.media.dpad_pressed_one_direction');
+    }
+    return $r('app.media.dpad');
+  }
+
+  private getDpadRotateAngle(): number {
+    const up: boolean = this.dpadUpPressed;
+    const down: boolean = this.dpadDownPressed;
+    const left: boolean = this.dpadLeftPressed;
+    const right: boolean = this.dpadRightPressed;
+
+    // Two directions (default sprite highlights Up + Left at 0 deg)
+    if (up && left && !right) {
+      return 0;
+    }
+    if (up && right && !left) {
+      return 90;
+    }
+    if (down && right && !left) {
+      return 180;
+    }
+    if (down && left && !right) {
+      return 270;
+    }
+    // Single direction (default sprite highlights Up at 0 deg)
+    if (up && !left && !right) {
+      return 0;
+    }
+    if (right && !up && !down) {
+      return 90;
+    }
+    if (down && !left && !right) {
+      return 180;
+    }
+    if (left && !up && !down) {
+      return 270;
+    }
+    return 0;
   }
 
   // --------------------------------------------------------------------------
@@ -364,7 +430,6 @@ export struct VirtualPad {
     const btnSize: number = this.getAbxyButtonSize();
     const half: number = size / 2;
     const halfBtn: number = btnSize / 2;
-    // Generous hit radius allows comfortable thumb rolling across adjacent keys (e.g. Y+B)
     const hitRadiusSq: number = (halfBtn * 1.28) * (halfBtn * 1.28);
 
     const xCx: number = half;
@@ -402,7 +467,7 @@ export struct VirtualPad {
   }
 
   // --------------------------------------------------------------------------
-  // Single Multi-Touch Buttons (L, R, ZL, ZR, Select, Start, Home) & Mic Blow
+  // Single Multi-Touch Buttons (L, R, ZL, ZR, Select, Start, Home), Swap & Blow
   // --------------------------------------------------------------------------
   private getSingleButtonPressed(button: number): boolean {
     switch (button) {
@@ -478,6 +543,20 @@ export struct VirtualPad {
     this.applySingleButton(button, activeCount > 0);
   }
 
+  private handleSwapTouch(event: TouchEvent): void {
+    if (!this.interactive) {
+      this.btnSwapPressed = false;
+      return;
+    }
+    const activeCount: number = this.getRemainingActiveTouches(event).length;
+    const nowPressed: boolean = activeCount > 0;
+    if (nowPressed && !this.btnSwapPressed) {
+      triggerLightHaptic(this.hapticEnabled);
+      this.onSwapScreen();
+    }
+    this.btnSwapPressed = nowPressed;
+  }
+
   private applyBlowState(active: boolean): void {
     if (this.isBlowing === active) {
       return;
@@ -503,22 +582,25 @@ export struct VirtualPad {
   }
 
   // --------------------------------------------------------------------------
-  // Sub-builders
+  // Authentic Android Drawable Builders
   // --------------------------------------------------------------------------
   @Builder
-  private shoulderButtonBuilder(label: string, button: number, pressed: boolean, compact: boolean) {
+  private shoulderSpriteBuilder(
+    normalImg: Resource,
+    pressedImg: Resource,
+    button: number,
+    pressed: boolean,
+    compact: boolean
+  ) {
     Stack({ alignContent: Alignment.Center }) {
-      Text(label)
-        .fontSize(compact ? 11 : 12)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(pressed ? '#FFFFFF' : '#E6FFFFFF')
+      Image(pressed ? pressedImg : normalImg)
+        .width(compact ? 48 : 60)
+        .height(compact ? 30 : 34)
+        .objectFit(ImageFit.Contain)
         .focusable(false)
     }
-    .width(compact ? 48 : 58)
-    .height(compact ? 30 : 32)
-    .borderRadius(14)
-    .backgroundColor(pressed ? '#CC317AF7' : '#731C2026')
-    .border({ width: 1.2, color: pressed ? '#FFFFFFFF' : '#59FFFFFF' })
+    .width(compact ? 52 : 64)
+    .height(compact ? 34 : 38)
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
     .onTouch((event: TouchEvent) => {
@@ -529,31 +611,18 @@ export struct VirtualPad {
   @Builder
   private circlePadBuilder() {
     Stack({ alignContent: Alignment.Center }) {
-      // Outer circular track (rounded Stack avoids SDK 26 Circle.fill/stroke compatibility warnings)
-      Stack()
+      Image($r('app.media.stick_main_range'))
         .width(this.getCirclePadSize())
         .height(this.getCirclePadSize())
-        .borderRadius(this.getCirclePadSize() / 2)
-        .backgroundColor(this.stickActive ? '#551E242E' : '#40181C22')
-        .border({ width: 1.5, color: this.stickActive ? '#B3FFFFFF' : '#4DFFFFFF' })
+        .objectFit(ImageFit.Contain)
         .focusable(false)
 
-      // Subtle inner ring guide
-      Stack()
-        .width(this.getCirclePadSize() * 0.56)
-        .height(this.getCirclePadSize() * 0.56)
-        .borderRadius(this.getCirclePadSize() * 0.28)
-        .backgroundColor(Color.Transparent)
-        .border({ width: 1, color: '#26FFFFFF' })
-        .focusable(false)
-
-      // Draggable thumb nub
-      Stack()
+      Image(this.stickActive
+        ? $r('app.media.stick_main_pressed')
+        : $r('app.media.stick_main'))
         .width(this.getCirclePadKnobSize())
         .height(this.getCirclePadKnobSize())
-        .borderRadius(this.getCirclePadKnobSize() / 2)
-        .backgroundColor(this.stickActive ? '#CC317AF7' : '#99D8E0EB')
-        .border({ width: 1.5, color: '#CCFFFFFF' })
+        .objectFit(ImageFit.Contain)
         .translate({ x: this.stickOffsetX, y: this.stickOffsetY })
         .focusable(false)
     }
@@ -569,76 +638,12 @@ export struct VirtualPad {
   @Builder
   private dpadBuilder() {
     Stack({ alignContent: Alignment.Center }) {
-      // Cross arms visual
-      Column() {
-        // Up arm
-        Stack({ alignContent: Alignment.Center }) {
-          Text('▲')
-            .fontSize(10)
-            .fontColor(this.dpadUpPressed ? '#FFFFFF' : '#B3FFFFFF')
-            .focusable(false)
-        }
-        .width(this.getDpadSize() * 0.34)
-        .height(this.getDpadSize() * 0.34)
-        .borderRadius({ topLeft: 8, topRight: 8 })
-        .backgroundColor(this.dpadUpPressed ? '#CC317AF7' : '#661C2026')
-        .border({ width: 1, color: this.dpadUpPressed ? '#FFFFFFFF' : '#4DFFFFFF' })
+      Image(this.getDpadDrawable())
+        .width(this.getDpadSize())
+        .height(this.getDpadSize())
+        .objectFit(ImageFit.Contain)
+        .rotate({ angle: this.getDpadRotateAngle() })
         .focusable(false)
-
-        Row() {
-          // Left arm
-          Stack({ alignContent: Alignment.Center }) {
-            Text('◀')
-              .fontSize(10)
-              .fontColor(this.dpadLeftPressed ? '#FFFFFF' : '#B3FFFFFF')
-              .focusable(false)
-          }
-          .width(this.getDpadSize() * 0.34)
-          .height(this.getDpadSize() * 0.32)
-          .borderRadius({ topLeft: 8, bottomLeft: 8 })
-          .backgroundColor(this.dpadLeftPressed ? '#CC317AF7' : '#661C2026')
-          .border({ width: 1, color: this.dpadLeftPressed ? '#FFFFFFFF' : '#4DFFFFFF' })
-          .focusable(false)
-
-          // Center pivot
-          Stack()
-            .width(this.getDpadSize() * 0.32)
-            .height(this.getDpadSize() * 0.32)
-            .backgroundColor('#661C2026')
-            .focusable(false)
-
-          // Right arm
-          Stack({ alignContent: Alignment.Center }) {
-            Text('▶')
-              .fontSize(10)
-              .fontColor(this.dpadRightPressed ? '#FFFFFF' : '#B3FFFFFF')
-              .focusable(false)
-          }
-          .width(this.getDpadSize() * 0.34)
-          .height(this.getDpadSize() * 0.32)
-          .borderRadius({ topRight: 8, bottomRight: 8 })
-          .backgroundColor(this.dpadRightPressed ? '#CC317AF7' : '#661C2026')
-          .border({ width: 1, color: this.dpadRightPressed ? '#FFFFFFFF' : '#4DFFFFFF' })
-          .focusable(false)
-        }
-        .focusable(false)
-
-        // Down arm
-        Stack({ alignContent: Alignment.Center }) {
-          Text('▼')
-            .fontSize(10)
-            .fontColor(this.dpadDownPressed ? '#FFFFFF' : '#B3FFFFFF')
-            .focusable(false)
-        }
-        .width(this.getDpadSize() * 0.34)
-        .height(this.getDpadSize() * 0.34)
-        .borderRadius({ bottomLeft: 8, bottomRight: 8 })
-        .backgroundColor(this.dpadDownPressed ? '#CC317AF7' : '#661C2026')
-        .border({ width: 1, color: this.dpadDownPressed ? '#FFFFFFFF' : '#4DFFFFFF' })
-        .focusable(false)
-      }
-      .alignItems(HorizontalAlign.Center)
-      .focusable(false)
     }
     .width(this.getDpadSize())
     .height(this.getDpadSize())
@@ -650,21 +655,13 @@ export struct VirtualPad {
   }
 
   @Builder
-  private faceKeyCircleBuilder(label: string, pressed: boolean, accentHex: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Text(label)
-        .fontSize(this.isLandscape ? 15 : 16)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#FFFFFF')
-        .focusable(false)
-    }
-    .width(this.getAbxyButtonSize())
-    .height(this.getAbxyButtonSize())
-    .borderRadius(this.getAbxyButtonSize() / 2)
-    .backgroundColor(pressed ? accentHex : '#731C2026')
-    .border({ width: 1.5, color: pressed ? '#FFFFFFFF' : accentHex })
-    .scale({ x: pressed ? 0.94 : 1.0, y: pressed ? 0.94 : 1.0 })
-    .focusable(false)
+  private faceSpriteBuilder(normalImg: Resource, pressedImg: Resource, pressed: boolean) {
+    Image(pressed ? pressedImg : normalImg)
+      .width(this.getAbxyButtonSize())
+      .height(this.getAbxyButtonSize())
+      .objectFit(ImageFit.Contain)
+      .scale({ x: pressed ? 0.94 : 1.0, y: pressed ? 0.94 : 1.0 })
+      .focusable(false)
   }
 
   @Builder
@@ -672,14 +669,22 @@ export struct VirtualPad {
     Stack() {
       // Top: X
       Column() {
-        this.faceKeyCircleBuilder('X', this.btnXPressed, '#CC3B82F6')
+        this.faceSpriteBuilder(
+          $r('app.media.button_x'),
+          $r('app.media.button_x_pressed'),
+          this.btnXPressed
+        )
       }
       .position({ x: (this.getAbxySize() - this.getAbxyButtonSize()) / 2, y: 0 })
       .focusable(false)
 
       // Bottom: B
       Column() {
-        this.faceKeyCircleBuilder('B', this.btnBPressed, '#CCF59E0B')
+        this.faceSpriteBuilder(
+          $r('app.media.button_b'),
+          $r('app.media.button_b_pressed'),
+          this.btnBPressed
+        )
       }
       .position({
         x: (this.getAbxySize() - this.getAbxyButtonSize()) / 2,
@@ -689,14 +694,22 @@ export struct VirtualPad {
 
       // Left: Y
       Column() {
-        this.faceKeyCircleBuilder('Y', this.btnYPressed, '#CC10B981')
+        this.faceSpriteBuilder(
+          $r('app.media.button_y'),
+          $r('app.media.button_y_pressed'),
+          this.btnYPressed
+        )
       }
       .position({ x: 0, y: (this.getAbxySize() - this.getAbxyButtonSize()) / 2 })
       .focusable(false)
 
       // Right: A
       Column() {
-        this.faceKeyCircleBuilder('A', this.btnAPressed, '#CCEF4444')
+        this.faceSpriteBuilder(
+          $r('app.media.button_a'),
+          $r('app.media.button_a_pressed'),
+          this.btnAPressed
+        )
       }
       .position({
         x: this.getAbxySize() - this.getAbxyButtonSize(),
@@ -714,19 +727,22 @@ export struct VirtualPad {
   }
 
   @Builder
-  private systemPillBuilder(label: string, button: number, pressed: boolean) {
+  private utilityCircleButtonBuilder(
+    normalImg: Resource,
+    pressedImg: Resource,
+    button: number,
+    pressed: boolean
+  ) {
     Stack({ alignContent: Alignment.Center }) {
-      Text(label)
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(pressed ? '#FFFFFF' : '#E6FFFFFF')
+      Image(pressed ? pressedImg : normalImg)
+        .width(this.getUtilityCircleSize())
+        .height(this.getUtilityCircleSize())
+        .objectFit(ImageFit.Contain)
+        .scale({ x: pressed ? 0.94 : 1.0, y: pressed ? 0.94 : 1.0 })
         .focusable(false)
     }
-    .height(28)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(14)
-    .backgroundColor(pressed ? '#CC317AF7' : '#731C2026')
-    .border({ width: 1, color: pressed ? '#FFFFFFFF' : '#4DFFFFFF' })
+    .width(this.getUtilityCircleSize() + 4)
+    .height(this.getUtilityCircleSize() + 4)
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
     .onTouch((event: TouchEvent) => {
@@ -735,20 +751,20 @@ export struct VirtualPad {
   }
 
   @Builder
-  private blowButtonBuilder() {
-    Row({ space: 4 }) {
-      Text(this.isBlowing ? '💨 吹气中' : '吹气')
-        .fontSize(11)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#FFFFFF')
+  private blowCircleButtonBuilder() {
+    Stack({ alignContent: Alignment.Center }) {
+      Image(this.isBlowing
+        ? $r('app.media.button_blow_pressed')
+        : $r('app.media.button_blow'))
+        .width(this.getUtilityCircleSize())
+        .height(this.getUtilityCircleSize())
+        .objectFit(ImageFit.Contain)
+        .scale({ x: this.isBlowing ? 0.94 : 1.0, y: this.isBlowing ? 0.94 : 1.0 })
         .focusable(false)
     }
-    .height(28)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(14)
-    .backgroundColor(this.isBlowing ? '#E606B6D4' : '#73164E63')
-    .border({ width: 1.2, color: this.isBlowing ? '#FFFFFFFF' : '#8022D3EE' })
-    .scale({ x: this.isBlowing ? 0.96 : 1.0, y: this.isBlowing ? 0.96 : 1.0 })
+    .width(this.getUtilityCircleSize() + 4)
+    .height(this.getUtilityCircleSize() + 4)
+    .accessibilityText('模拟吹气')
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
     .onTouch((event: TouchEvent) => {
@@ -757,12 +773,50 @@ export struct VirtualPad {
   }
 
   @Builder
+  private swapCircleButtonBuilder() {
+    Stack({ alignContent: Alignment.Center }) {
+      Image(this.btnSwapPressed
+        ? $r('app.media.button_swap_pressed')
+        : $r('app.media.button_swap'))
+        .width(this.getUtilityCircleSize())
+        .height(this.getUtilityCircleSize())
+        .objectFit(ImageFit.Contain)
+        .scale({ x: this.btnSwapPressed ? 0.94 : 1.0, y: this.btnSwapPressed ? 0.94 : 1.0 })
+        .focusable(false)
+    }
+    .width(this.getUtilityCircleSize() + 4)
+    .height(this.getUtilityCircleSize() + 4)
+    .accessibilityText('交换主副屏幕')
+    .hitTestBehavior(HitTestMode.Block)
+    .focusable(false)
+    .onTouch((event: TouchEvent) => {
+      this.handleSwapTouch(event);
+    })
+  }
+
+  @Builder
   private systemRowBuilder() {
-    Row({ space: 8 }) {
-      this.systemPillBuilder('Select', Button3DSValue.SELECT, this.btnSelectPressed)
-      this.systemPillBuilder('Home', Button3DSValue.HOME, this.btnHomePressed)
-      this.blowButtonBuilder()
-      this.systemPillBuilder('Start', Button3DSValue.START, this.btnStartPressed)
+    Row({ space: 10 }) {
+      this.utilityCircleButtonBuilder(
+        $r('app.media.button_select'),
+        $r('app.media.button_select_pressed'),
+        Button3DSValue.SELECT,
+        this.btnSelectPressed
+      )
+      this.utilityCircleButtonBuilder(
+        $r('app.media.button_home'),
+        $r('app.media.button_home_pressed'),
+        Button3DSValue.HOME,
+        this.btnHomePressed
+      )
+      this.blowCircleButtonBuilder()
+      this.swapCircleButtonBuilder()
+      this.utilityCircleButtonBuilder(
+        $r('app.media.button_start'),
+        $r('app.media.button_start_pressed'),
+        Button3DSValue.START,
+        this.btnStartPressed
+      )
     }
     .hitTestBehavior(HitTestMode.Transparent)
     .focusable(false)
@@ -770,7 +824,7 @@ export struct VirtualPad {
 
   @Builder
   private portraitLayoutBuilder() {
-    Column({ space: 10 }) {
+    Column({ space: 8 }) {
       // Transparent upper area keeps both 3DS screens completely unobstructed & touchable
       Blank()
         .hitTestBehavior(HitTestMode.Transparent)
@@ -779,8 +833,20 @@ export struct VirtualPad {
       // Shoulder row (L / ZL on left, ZR / R on right)
       Row() {
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('L', Button3DSValue.L, this.btnLPressed, false)
-          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, this.btnZLPressed, true)
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_l'),
+            $r('app.media.button_l_pressed'),
+            Button3DSValue.L,
+            this.btnLPressed,
+            false
+          )
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_zl'),
+            $r('app.media.button_zl_pressed'),
+            Button3DSValue.ZL,
+            this.btnZLPressed,
+            true
+          )
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -790,8 +856,20 @@ export struct VirtualPad {
           .focusable(false)
 
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, this.btnZRPressed, true)
-          this.shoulderButtonBuilder('R', Button3DSValue.R, this.btnRPressed, false)
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_zr'),
+            $r('app.media.button_zr_pressed'),
+            Button3DSValue.ZR,
+            this.btnZRPressed,
+            true
+          )
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_r'),
+            $r('app.media.button_r_pressed'),
+            Button3DSValue.R,
+            this.btnRPressed,
+            false
+          )
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -826,7 +904,7 @@ export struct VirtualPad {
       .hitTestBehavior(HitTestMode.Transparent)
       .focusable(false)
 
-      // Bottom utility row: Select / Home / Blow / Start
+      // Bottom utility row: Select / Home / Blow / Swap / Start
       Row() {
         this.systemRowBuilder()
       }
@@ -850,11 +928,23 @@ export struct VirtualPad {
   @Builder
   private landscapeLayoutBuilder() {
     Column() {
-      // Top shoulders (offset below top-left FPS capsule and top-right Menu button)
+      // Top shoulders (offset below top-left FPS text and top-right Drawer trigger)
       Row() {
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('L', Button3DSValue.L, this.btnLPressed, false)
-          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, this.btnZLPressed, true)
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_l'),
+            $r('app.media.button_l_pressed'),
+            Button3DSValue.L,
+            this.btnLPressed,
+            false
+          )
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_zl'),
+            $r('app.media.button_zl_pressed'),
+            Button3DSValue.ZL,
+            this.btnZLPressed,
+            true
+          )
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -864,8 +954,20 @@ export struct VirtualPad {
           .focusable(false)
 
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, this.btnZRPressed, true)
-          this.shoulderButtonBuilder('R', Button3DSValue.R, this.btnRPressed, false)
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_zr'),
+            $r('app.media.button_zr_pressed'),
+            Button3DSValue.ZR,
+            this.btnZRPressed,
+            true
+          )
+          this.shoulderSpriteBuilder(
+            $r('app.media.button_r'),
+            $r('app.media.button_r_pressed'),
+            Button3DSValue.R,
+            this.btnRPressed,
+            false
+          )
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -879,7 +981,7 @@ export struct VirtualPad {
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
 
-      // Bottom edge-hugging controls: Left (Circle Pad + D-Pad), Center (Utility pills), Right (ABXY)
+      // Bottom edge-hugging controls: Left (Circle Pad + D-Pad), Right (ABXY)
       Row() {
         Row({ space: 10 }) {
           this.circlePadBuilder()
@@ -904,7 +1006,7 @@ export struct VirtualPad {
         this.systemRowBuilder()
       }
       .width('100%')
-      .margin({ top: 6 })
+      .margin({ top: 4 })
       .justifyContent(FlexAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
       .focusable(false)

@@ -3,6 +3,10 @@
 
 import { GraphicsBackendValue } from '../utils/NativeContract';
 
+/**
+ * Lightweight performance overlay modeled on Android fragment_emulation.xml
+ * (#performance_overlay_show_text): clean white shadowed text without heavy pill chrome.
+ */
 @Component
 export struct FpsOverlay {
   @Prop gameFps: number = 0;
@@ -10,53 +14,30 @@ export struct FpsOverlay {
   @Prop backend: number = GraphicsBackendValue.VULKAN;
   @Prop isPaused: boolean = false;
 
-  private getBackendTag(): string {
-    return this.backend === GraphicsBackendValue.GLES ? 'GLES' : 'VK';
+  private getBackendLabel(): string {
+    return this.backend === GraphicsBackendValue.GLES ? 'GLES' : 'Vulkan';
   }
 
-  private getSpeedColor(): string {
+  private getOverlayLine(): string {
     if (this.isPaused) {
-      return '#FBBF24';
+      return `已暂停 | ${this.getBackendLabel()}`;
     }
-    if (this.emulationSpeed >= 95) {
-      return '#6EE7B7';
-    }
-    if (this.emulationSpeed >= 70) {
-      return '#7DD3FC';
-    }
-    return '#FCA5A5';
+    return `FPS: ${this.gameFps.toFixed(1)} | ${Math.round(this.emulationSpeed)}% | ${this.getBackendLabel()}`;
   }
 
   build() {
-    Row({ space: 6 }) {
-      Text(this.getBackendTag())
-        .fontSize(10)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#FFFFFF')
-        .backgroundColor(this.backend === GraphicsBackendValue.GLES ? '#660F766E' : '#66317AF7')
-        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-        .borderRadius(4)
-        .focusable(false)
-
-      Text(this.isPaused ? '已暂停' : `${this.gameFps.toFixed(1)} FPS`)
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor('#F2FFFFFF')
-        .focusable(false)
-
-      if (!this.isPaused) {
-        Text(`${Math.round(this.emulationSpeed)}%`)
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.getSpeedColor())
-          .focusable(false)
-      }
-    }
-    .padding({ left: 8, right: 9, top: 4, bottom: 4 })
-    .borderRadius(14)
-    .backgroundColor('#8014161A')
-    .border({ width: 0.5, color: '#29FFFFFF' })
-    .hitTestBehavior(HitTestMode.None)
-    .focusable(false)
+    Text(this.getOverlayLine())
+      .fontSize(12)
+      .fontWeight(FontWeight.Medium)
+      .fontColor('#FFFFFF')
+      .textShadow({
+        radius: 3,
+        color: '#E6000000',
+        offsetX: 0,
+        offsetY: 1,
+      })
+      .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+      .hitTestBehavior(HitTestMode.None)
+      .focusable(false)
   }
 }
