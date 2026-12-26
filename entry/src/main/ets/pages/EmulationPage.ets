@@ -1508,62 +1508,39 @@ struct EmulationPage {
         .focusable(false)
       }
 
-      // Top-left lightweight FPS & backend shadowed text (Android performance_overlay_show_text)
+      // Top-right lightweight performance overlay (VK / GL + FPS only)
       if (this.showFpsOverlay && this.isActiveSession()) {
         Column() {
           FpsOverlay({
             gameFps: this.gameFps,
-            emulationSpeed: this.emulationSpeed,
             backend: this.activeBackend,
             isPaused: this.isPaused(),
           })
         }
-        .position({ left: this.leftAvoidVp + this.getTopBarSideInsetVp(24), top: this.getTopBarOffsetVp(24) })
+        .position({ right: this.rightAvoidVp + this.getTopBarSideInsetVp(24), top: this.getTopBarOffsetVp(24) })
         .hitTestBehavior(HitTestMode.None)
         .focusable(false)
       }
 
-      // Top-right subtle drawer trigger button (in addition to system back-swipe gesture)
-      if (!this.menuVisible) {
-        Row({ space: 8 }) {
-          if (this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
-            Button({ type: ButtonType.Circle }) {
-              Image($r('app.media.ic_splitscreen'))
-                .width(18)
-                .height(18)
-                .fillColor('#F2FFFFFF')
-                .focusable(false)
-            }
-            .width(34)
-            .height(34)
-            .backgroundColor('#6614161A')
-            .border({ width: 0.8, color: '#33FFFFFF' })
+      // Top-left single-screen quick swap trigger (only in landscape single-screen mode)
+      if (!this.menuVisible && this.effectiveLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN) {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_splitscreen'))
+            .width(18)
+            .height(18)
+            .fillColor('#F2FFFFFF')
             .focusable(false)
-            .accessibilityText('切换主副屏幕')
-            .onClick(() => {
-              this.handleSwapScreenToggle();
-            })
-          }
-
-          Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.ic_settings'))
-              .width(18)
-              .height(18)
-              .fillColor('#F2FFFFFF')
-              .focusable(false)
-          }
-          .width(34)
-          .height(34)
-          .backgroundColor('#6614161A')
-          .border({ width: 0.8, color: '#33FFFFFF' })
-          .focusable(false)
-          .accessibilityText('打开游戏内抽屉菜单')
-          .onClick(() => {
-            this.openMenuAndPause();
-          })
         }
-        .position({ right: this.rightAvoidVp + 18, top: this.getTopBarOffsetVp(34) })
+        .width(34)
+        .height(34)
+        .backgroundColor('#6614161A')
+        .border({ width: 0.8, color: '#33FFFFFF' })
         .focusable(false)
+        .accessibilityText('切换主副屏幕')
+        .position({ left: this.leftAvoidVp + 18, top: this.getTopBarOffsetVp(34) })
+        .onClick(() => {
+          this.handleSwapScreenToggle();
+        })
       }
 
       // Left-side Material 3 In-Game Navigation Drawer

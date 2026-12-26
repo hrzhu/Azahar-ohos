@@ -4,25 +4,23 @@
 import { GraphicsBackendValue } from '../utils/NativeContract';
 
 /**
- * Lightweight performance overlay modeled on Android fragment_emulation.xml
- * (#performance_overlay_show_text): clean white shadowed text without heavy pill chrome.
+ * Compact top-right performance overlay displaying only backend tag (VK / GL) and FPS.
  */
 @Component
 export struct FpsOverlay {
   @Prop gameFps: number = 0;
-  @Prop emulationSpeed: number = 0;
   @Prop backend: number = GraphicsBackendValue.VULKAN;
   @Prop isPaused: boolean = false;
 
-  private getBackendLabel(): string {
-    return this.backend === GraphicsBackendValue.GLES ? 'GLES' : 'Vulkan';
+  private getBackendTag(): string {
+    return this.backend === GraphicsBackendValue.GLES ? 'GL' : 'VK';
   }
 
   private getOverlayLine(): string {
     if (this.isPaused) {
-      return `已暂停 | ${this.getBackendLabel()}`;
+      return `${this.getBackendTag()} 已暂停`;
     }
-    return `FPS: ${this.gameFps.toFixed(1)} | ${Math.round(this.emulationSpeed)}% | ${this.getBackendLabel()}`;
+    return `${this.getBackendTag()} ${this.gameFps.toFixed(1)} FPS`;
   }
 
   build() {

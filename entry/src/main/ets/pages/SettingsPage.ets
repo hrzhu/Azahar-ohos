@@ -58,6 +58,9 @@ struct SettingsPage {
   @State graphicsBackend: number = GraphicsBackendValue.VULKAN;
   @State resolutionFactor: number = ResolutionFactorValue.NATIVE_1X;
   @State frameLimitEnabled: boolean = true;
+  @State spirvShaderGen: boolean = true;
+  @State disableSpirvOptimizer: boolean = true;
+  @State useDiskShaderCache: boolean = true;
   @State asyncShaderCompilation: boolean = false;
   @State showFpsOverlay: boolean = true;
 
@@ -208,6 +211,9 @@ struct SettingsPage {
     this.graphicsBackend = prefs.graphicsBackend;
     this.resolutionFactor = prefs.resolutionFactor;
     this.frameLimitEnabled = prefs.frameLimitEnabled;
+    this.spirvShaderGen = prefs.spirvShaderGen;
+    this.disableSpirvOptimizer = prefs.disableSpirvOptimizer;
+    this.useDiskShaderCache = prefs.useDiskShaderCache;
     this.asyncShaderCompilation = prefs.asyncShaderCompilation;
     this.showFpsOverlay = prefs.showFpsOverlay;
     this.audioEnabled = prefs.audioEnabled;
@@ -343,6 +349,45 @@ struct SettingsPage {
       hilog.warn(DOMAIN, TAG, 'setFrameLimitEnabled failed: %{public}s', JSON.stringify(err));
     }
     await this.controlStore.setFrameLimitEnabled(enabled);
+  }
+
+  private async handleToggleSpirvShaderGen(enabled: boolean): Promise<void> {
+    if (this.spirvShaderGen === enabled) {
+      return;
+    }
+    this.spirvShaderGen = enabled;
+    try {
+      azaharNapi.setSpirvShaderGen(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setSpirvShaderGen failed: %{public}s', JSON.stringify(err));
+    }
+    await this.controlStore.setSpirvShaderGen(enabled);
+  }
+
+  private async handleToggleDisableSpirvOptimizer(enabled: boolean): Promise<void> {
+    if (this.disableSpirvOptimizer === enabled) {
+      return;
+    }
+    this.disableSpirvOptimizer = enabled;
+    try {
+      azaharNapi.setDisableSpirvOptimizer(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setDisableSpirvOptimizer failed: %{public}s', JSON.stringify(err));
+    }
+    await this.controlStore.setDisableSpirvOptimizer(enabled);
+  }
+
+  private async handleToggleUseDiskShaderCache(enabled: boolean): Promise<void> {
+    if (this.useDiskShaderCache === enabled) {
+      return;
+    }
+    this.useDiskShaderCache = enabled;
+    try {
+      azaharNapi.setUseDiskShaderCache(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setUseDiskShaderCache failed: %{public}s', JSON.stringify(err));
+    }
+    await this.controlStore.setUseDiskShaderCache(enabled);
   }
 
   private async handleToggleAsyncShader(enabled: boolean): Promise<void> {
@@ -927,6 +972,33 @@ struct SettingsPage {
             )
 
             this.switchRowBuilder(
+              '启用 SPIR-V 着色器',
+              '使用 SPIR-V 而不是 GLSL 模拟 PICA 着色器（下次启动生效）',
+              this.spirvShaderGen,
+              (checked: boolean) => {
+                this.handleToggleSpirvShaderGen(checked);
+              }
+            )
+
+            this.switchRowBuilder(
+              '禁用 SPIR-V 优化器',
+              '跳过 SPIR-V 优化阶段以显著减少着色器编译卡顿（下次启动生效）',
+              this.disableSpirvOptimizer,
+              (checked: boolean) => {
+                this.handleToggleDisableSpirvOptimizer(checked);
+              }
+            )
+
+            this.switchRowBuilder(
+              '磁盘着色器缓存',
+              '将已编译的着色器缓存到本地磁盘以减少后续卡顿（下次启动生效）',
+              this.useDiskShaderCache,
+              (checked: boolean) => {
+                this.handleToggleUseDiskShaderCache(checked);
+              }
+            )
+
+            this.switchRowBuilder(
               '启用异步着色器编译',
               isAsyncShaderEffective(this.graphicsBackend)
                 ? '在后台编译 Vulkan 着色器以减少首次特效卡顿（重启游戏后生效）'
@@ -939,7 +1011,7 @@ struct SettingsPage {
 
             this.switchRowBuilder(
               '显示性能统计浮层',
-              '在画面左上角轻量显示实时 FPS、运行速度与当前图形后端',
+              '在画面右上角轻量显示当前图形后端（VK / GL）与实时 FPS',
               this.showFpsOverlay,
               (checked: boolean) => {
                 this.handleToggleShowFps(checked);
