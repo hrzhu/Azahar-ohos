@@ -119,6 +119,7 @@ add_library(entry SHARED
     input/ohos_gamepad.cpp
     core_host/ohos_window.cpp
     core_host/rom_loader_info.cpp
+    core_host/cia_installer.cpp
     core_host/core_runner.cpp
 )
 

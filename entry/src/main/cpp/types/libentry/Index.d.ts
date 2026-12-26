@@ -303,4 +303,83 @@ export const deleteSaveState: (slot: number) => boolean;
 export const listSaveStates: () => SaveStateSlotInfo[];
 
 export const parseRomMetadata: (fd: number, fileName: string) => RomMetadata;
+/** Parses metadata from an app-sandbox absolute path (e.g. installed CIA `.app` content). */
+export const parseRomMetadataPath: (path: string) => RomMetadata;
+
+/**
+ * CIA install result codes (`CiaInspectResult.code`, `CiaInstallResult.code`).
+ * 0~6 mirror upstream Service::AM::InstallStatus.
+ */
+export const enum CiaInstallCode {
+  Success = 0,
+  ErrorFailedToOpenFile = 1,
+  ErrorFileNotFound = 2,
+  ErrorAborted = 3,
+  ErrorInvalid = 4,
+  ErrorEncrypted = 5,
+  ErrorCannotCheckBundle = 6,
+  ErrorBusy = 7,
+  ErrorInternal = 8,
+}
+
+/** 0: application (00040000), 1: update (0004000E), 2: DLC (0004008C), 3: other */
+export const enum CiaTitleType {
+  Application = 0,
+  Update = 1,
+  Dlc = 2,
+  Other = 3,
+}
+
+export interface CiaTitleInfo {
+  /** 16-digit uppercase hex title ID */
+  titleId: string;
+  titleType: number;
+  version: number;
+  contentSize: number;
+  title: string;
+  publisher: string;
+  regions: string;
+  iconWidth: number;
+  iconHeight: number;
+  iconRgba: ArrayBuffer | null;
+}
+
+export interface CiaInspectResult {
+  ok: boolean;
+  code: number;
+  message: string;
+  isCompressed: boolean;
+  isBundle: boolean;
+  totalContentSize: number;
+  titles: CiaTitleInfo[];
+}
+
+export interface CiaInstalledApp {
+  titleId: string;
+  /** Bootable `.app` path inside the app sandbox; empty if not resolved */
+  contentPath: string;
+}
+
+export interface CiaInstallResult {
+  ok: boolean;
+  code: number;
+  message: string;
+  titles: CiaTitleInfo[];
+  installedApps: CiaInstalledApp[];
+}
+
+/** Reads CIA/ZCIA/BCIA headers without installing. Never closes `fd`. */
+export const inspectCia: (fd: number, fileName: string) => CiaInspectResult;
+/**
+ * Installs a CIA into the emulated SD card / NAND on a worker thread. `fd` is duplicated
+ * natively, so callers may close it after the promise resolves. Rejected while a game is running.
+ */
+export const installCia: (
+  fd: number,
+  fileName: string,
+  onProgress?: (done: number, total: number, subIndex: number) => void
+) => Promise<CiaInstallResult>;
+export const getInstalledAppContentPath: (titleId: string) => string;
+/** Removes installed content of the app plus its update/DLC. Save data is kept. */
+export const uninstallTitle: (titleId: string) => boolean;
 export const getRuntimeStats: () => RuntimeStats;

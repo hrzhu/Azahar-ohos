@@ -192,6 +192,12 @@ public:
 
     RuntimeStats GetRuntimeStats() const;
 
+    /// Exclusive non-emulation tasks (e.g. CIA install). Fails while a session is active; while
+    /// held, Start* calls are rejected with BusyOrInvalidState.
+    bool TryBeginExclusiveTask();
+    void EndExclusiveTask();
+    bool IsExclusiveTaskActive() const;
+
 private:
     CoreRunner() = default;
     ~CoreRunner();
@@ -286,6 +292,7 @@ private:
     std::atomic<bool> use_disk_shader_cache_{true};
     std::atomic<RunnerState> state_{RunnerState::Idle};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> exclusive_task_active_{false};
     std::atomic<bool> present_stop_{false};
 
     std::atomic<double> system_fps_{0.0};

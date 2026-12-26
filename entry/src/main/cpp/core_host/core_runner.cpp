@@ -639,8 +639,34 @@ LaunchResult CoreRunner::StartWithFd(int fd, const std::string& file_name) {
     return StartInternalLocked(virtual_uri, safe_name, owned_fd);
 }
 
+bool CoreRunner::TryBeginExclusiveTask() {
+    std::scoped_lock lock(control_mutex_);
+    if (state_.load(std::memory_order_acquire) != RunnerState::Idle) {
+        return false;
+    }
+    bool expected = false;
+    return exclusive_task_active_.compare_exchange_strong(expected, true,
+                                                          std::memory_order_acq_rel);
+}
+
+void CoreRunner::EndExclusiveTask() {
+    std::scoped_lock lock(control_mutex_);
+    exclusive_task_active_.store(false, std::memory_order_release);
+}
+
+bool CoreRunner::IsExclusiveTaskActive() const {
+    return exclusive_task_active_.load(std::memory_order_acquire);
+}
+
 LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
                                              const std::string& display_name, int owned_fd) {
+    if (exclusive_task_active_.load(std::memory_order_acquire)) {
+        if (owned_fd >= 0 && owned_fd != active_owned_fd_) {
+            ::close(owned_fd);
+        }
+        const std::string err = "正在安装 CIA，请安装完成后再启动游戏";
+        return {false, LaunchErrorCode::BusyOrInvalidState, err};
+    }
     // Ensure any previous session is cleanly stopped first; release old fd only if different.
     const bool reusing_same_fd = (owned_fd >= 0 && owned_fd == active_owned_fd_);
     StopLocked(!reusing_same_fd);

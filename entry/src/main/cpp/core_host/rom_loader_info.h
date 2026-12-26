@@ -61,4 +61,10 @@ LaunchResult ValidateRomSource(const std::string& source_uri, const std::string&
 /// Gracefully falls back when SMDH is absent (e.g. minimal .3dsx homebrew) and never throws.
 RomMetadata ParseRomMetadataFromFd(int fd, const std::string& file_name);
 
+/// Parses metadata from an app-sandbox absolute path (e.g. installed CIA content `.app`).
+RomMetadata ParseRomMetadataFromPath(const std::string& path);
+
+/// Fills title / publisher / regions / 48x48 icon from a raw SMDH buffer. Returns false if invalid.
+bool FillMetadataFromSmdhBytes(const std::vector<uint8_t>& smdh_buf, RomMetadata& meta);
+
 } // namespace AzaharOhos

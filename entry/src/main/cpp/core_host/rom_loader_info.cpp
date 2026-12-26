@@ -265,11 +265,10 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
         Loader::FileType type = Loader::IdentifyFile(file);
         const Loader::FileType ext_type = Loader::GuessFromExtension(ext);
         if (type == Loader::FileType::Unknown) {
-            if (ext_type == Loader::FileType::CIA) {
+            if (ext_type == Loader::FileType::CIA || ext == ".zcia" || ext == ".bcia") {
                 meta.ok = false;
                 meta.error_code = LaunchErrorCode::UnsupportedFormat;
-                meta.error_message =
-                    "暂不支持直接运行 .cia 安装包，请导入未加密的 .3ds / .cci / .cxi / .3dsx 文件";
+                meta.error_message = ".cia 为安装包，需要先安装后才能运行";
                 meta.format = "CIA";
                 return meta;
             }
@@ -490,6 +489,34 @@ LaunchResult ValidateRomSource(const std::string& source_uri, const std::string&
     out.code = inspected.error_code;
     out.message = inspected.ok ? "OK" : inspected.error_message;
     return out;
+}
+
+RomMetadata ParseRomMetadataFromPath(const std::string& path) {
+    const auto last_sep = path.find_last_of('/');
+    const std::string name = last_sep == std::string::npos ? path : path.substr(last_sep + 1);
+    return InspectRomInternal(path, SanitizeRomFileName(name), true);
+}
+
+bool FillMetadataFromSmdhBytes(const std::vector<uint8_t>& smdh_buf, RomMetadata& meta) {
+    if (!Loader::IsValidSMDH(smdh_buf)) {
+        return false;
+    }
+    Loader::SMDH smdh{};
+    std::memcpy(&smdh, smdh_buf.data(), sizeof(Loader::SMDH));
+    std::string smdh_title;
+    std::string smdh_pub;
+    ExtractLocalizedSmdhStrings(smdh, smdh_title, smdh_pub);
+    if (!smdh_title.empty()) {
+        meta.title = std::move(smdh_title);
+    }
+    meta.publisher = std::move(smdh_pub);
+    meta.regions = FormatSmdhRegions(smdh);
+    meta.icon_rgba = DecodeSmdhIconRgba8888(smdh);
+    if (!meta.icon_rgba.empty()) {
+        meta.icon_width = 48;
+        meta.icon_height = 48;
+    }
+    return true;
 }
 
 RomMetadata ParseRomMetadataFromFd(int fd, const std::string& file_name) {

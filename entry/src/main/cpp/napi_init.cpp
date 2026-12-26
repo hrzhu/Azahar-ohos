@@ -10,10 +10,16 @@
 #include "napi/native_api.h"
 #include <rawfile/raw_file_manager.h>
 
+#include "core_host/cia_installer.h"
 #include "core_host/core_runner.h"
 #include "core_host/rom_loader_info.h"
 
+#include <chrono>
+#include <unistd.h>
+
 namespace {
+
+napi_value MakeRomMetadata(napi_env env, const AzaharOhos::RomMetadata& meta);
 
 bool GetStdStringArg(napi_env env, napi_value value, std::string& out) {
     napi_valuetype type = napi_undefined;
@@ -1002,7 +1008,23 @@ napi_value ParseRomMetadata(napi_env env, napi_callback_info info) {
     }
 
     const AzaharOhos::RomMetadata meta = AzaharOhos::ParseRomMetadataFromFd(fd, file_name);
+    return MakeRomMetadata(env, meta);
+}
 
+// parseRomMetadataPath(path: string): RomMetadata
+napi_value ParseRomMetadataPath(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    std::string path;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        !GetStdStringArg(env, argv[0], path)) {
+        napi_throw_type_error(env, nullptr, "parseRomMetadataPath requires (path: string)");
+        return nullptr;
+    }
+    return MakeRomMetadata(env, AzaharOhos::ParseRomMetadataFromPath(path));
+}
+
+napi_value MakeRomMetadata(napi_env env, const AzaharOhos::RomMetadata& meta) {
     napi_value obj = nullptr;
     if (napi_create_object(env, &obj) != napi_ok) {
         return nullptr;
@@ -1038,6 +1060,290 @@ napi_value ParseRomMetadata(napi_env env, napi_callback_info info) {
     }
 
     return obj;
+}
+
+// ============================================================================
+// CIA install (async Promise + threadsafe progress callback)
+// ============================================================================
+
+napi_value MakeIconBuffer(napi_env env, const std::vector<uint8_t>& rgba) {
+    if (rgba.empty()) {
+        return MakeNull(env);
+    }
+    void* raw_buf = nullptr;
+    napi_value array_buf = nullptr;
+    if (napi_create_arraybuffer(env, rgba.size(), &raw_buf, &array_buf) != napi_ok ||
+        raw_buf == nullptr) {
+        return MakeNull(env);
+    }
+    std::memcpy(raw_buf, rgba.data(), rgba.size());
+    return array_buf;
+}
+
+napi_value MakeCiaTitles(napi_env env, const std::vector<AzaharOhos::CiaTitleInfo>& titles) {
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, titles.size(), &arr) != napi_ok) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < titles.size(); ++i) {
+        const auto& t = titles[i];
+        napi_value item = nullptr;
+        if (napi_create_object(env, &item) != napi_ok) {
+            continue;
+        }
+        napi_set_named_property(env, item, "titleId",
+                                MakeString(env, AzaharOhos::FormatTitleId(t.title_id)));
+        napi_set_named_property(env, item, "titleType",
+                                MakeInt32(env, static_cast<int32_t>(t.type)));
+        napi_set_named_property(env, item, "version", MakeInt32(env, t.version));
+        napi_set_named_property(env, item, "contentSize",
+                                MakeDouble(env, static_cast<double>(t.content_size)));
+        napi_set_named_property(env, item, "title", MakeString(env, t.title));
+        napi_set_named_property(env, item, "publisher", MakeString(env, t.publisher));
+        napi_set_named_property(env, item, "regions", MakeString(env, t.regions));
+        napi_set_named_property(env, item, "iconWidth", MakeInt32(env, t.icon_rgba.empty() ? 0 : 48));
+        napi_set_named_property(env, item, "iconHeight", MakeInt32(env, t.icon_rgba.empty() ? 0 : 48));
+        napi_set_named_property(env, item, "iconRgba", MakeIconBuffer(env, t.icon_rgba));
+        napi_set_element(env, arr, static_cast<uint32_t>(i), item);
+    }
+    return arr;
+}
+
+// inspectCia(fd: number, fileName: string): CiaInspectResult
+napi_value InspectCia(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    int32_t fd = -1;
+    std::string file_name;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        napi_get_value_int32(env, argv[0], &fd) != napi_ok ||
+        !GetStdStringArg(env, argv[1], file_name)) {
+        napi_throw_type_error(env, nullptr, "inspectCia requires (fd: number, fileName: string)");
+        return nullptr;
+    }
+    const auto res = AzaharOhos::InspectCiaFd(fd, file_name);
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, res.ok));
+    napi_set_named_property(env, obj, "code", MakeInt32(env, static_cast<int32_t>(res.code)));
+    napi_set_named_property(env, obj, "message", MakeString(env, res.message));
+    napi_set_named_property(env, obj, "isCompressed", MakeBool(env, res.is_compressed));
+    napi_set_named_property(env, obj, "isBundle", MakeBool(env, res.is_bundle));
+    napi_set_named_property(env, obj, "totalContentSize",
+                            MakeDouble(env, static_cast<double>(res.total_content_size)));
+    napi_set_named_property(env, obj, "titles", MakeCiaTitles(env, res.titles));
+    return obj;
+}
+
+struct CiaProgressPayload {
+    double done{0};
+    double total{0};
+    uint32_t sub_index{0};
+};
+
+struct CiaInstallWorkData {
+    napi_async_work work{nullptr};
+    napi_deferred deferred{nullptr};
+    napi_threadsafe_function progress_tsfn{nullptr};
+    int fd{-1};
+    std::string file_name;
+    AzaharOhos::CiaInstallResult result{};
+};
+
+void CiaProgressCallJs(napi_env env, napi_value js_cb, void* /*context*/, void* raw) {
+    std::unique_ptr<CiaProgressPayload> payload(static_cast<CiaProgressPayload*>(raw));
+    if (env == nullptr || js_cb == nullptr || !payload) {
+        return;
+    }
+    napi_value args[3] = {MakeDouble(env, payload->done), MakeDouble(env, payload->total),
+                          MakeInt32(env, static_cast<int32_t>(payload->sub_index))};
+    napi_value undefined = MakeUndefined(env);
+    napi_call_function(env, undefined, js_cb, 3, args, nullptr);
+}
+
+void CiaInstallExecute(napi_env /*env*/, void* raw_data) {
+    auto* data = static_cast<CiaInstallWorkData*>(raw_data);
+    if (!data) {
+        return;
+    }
+    auto last_emit = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    int last_permille = -1;
+    uint32_t last_sub = 0;
+    data->result = AzaharOhos::InstallCiaFd(
+        data->fd, data->file_name, [&](uint64_t done, uint64_t total, uint32_t sub_index) {
+            if (data->progress_tsfn == nullptr) {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const int permille = total > 0 ? static_cast<int>(done * 1000 / total) : 0;
+            if (sub_index == last_sub && permille == last_permille) {
+                return;
+            }
+            if (sub_index == last_sub && now - last_emit < std::chrono::milliseconds(100)) {
+                return;
+            }
+            last_emit = now;
+            last_permille = permille;
+            last_sub = sub_index;
+            auto* payload = new CiaProgressPayload{static_cast<double>(done),
+                                                   static_cast<double>(total), sub_index};
+            if (napi_call_threadsafe_function(data->progress_tsfn, payload,
+                                              napi_tsfn_nonblocking) != napi_ok) {
+                delete payload;
+            }
+        });
+}
+
+napi_value MakeCiaInstallResult(napi_env env, const AzaharOhos::CiaInstallResult& res) {
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, res.ok));
+    napi_set_named_property(env, obj, "code", MakeInt32(env, static_cast<int32_t>(res.code)));
+    napi_set_named_property(env, obj, "message", MakeString(env, res.message));
+    napi_set_named_property(env, obj, "titles", MakeCiaTitles(env, res.titles));
+    napi_value apps = nullptr;
+    if (napi_create_array_with_length(env, res.installed_apps.size(), &apps) == napi_ok) {
+        for (size_t i = 0; i < res.installed_apps.size(); ++i) {
+            napi_value item = nullptr;
+            if (napi_create_object(env, &item) != napi_ok) {
+                continue;
+            }
+            napi_set_named_property(
+                env, item, "titleId",
+                MakeString(env, AzaharOhos::FormatTitleId(res.installed_apps[i].title_id)));
+            napi_set_named_property(env, item, "contentPath",
+                                    MakeString(env, res.installed_apps[i].content_path));
+            napi_set_element(env, apps, static_cast<uint32_t>(i), item);
+        }
+        napi_set_named_property(env, obj, "installedApps", apps);
+    }
+    return obj;
+}
+
+void CiaInstallComplete(napi_env env, napi_status status, void* raw_data) {
+    std::unique_ptr<CiaInstallWorkData> data(static_cast<CiaInstallWorkData*>(raw_data));
+    if (!data) {
+        return;
+    }
+    if (data->fd >= 0) {
+        ::close(data->fd);
+        data->fd = -1;
+    }
+    if (data->progress_tsfn != nullptr) {
+        napi_release_threadsafe_function(data->progress_tsfn, napi_tsfn_release);
+        data->progress_tsfn = nullptr;
+    }
+    if (data->work != nullptr) {
+        napi_delete_async_work(env, data->work);
+        data->work = nullptr;
+    }
+    if (status == napi_cancelled) {
+        data->result = {};
+        data->result.code = AzaharOhos::CiaInstallCode::ErrorAborted;
+        data->result.message = "安装任务已取消";
+    }
+    napi_value js_result = MakeCiaInstallResult(env, data->result);
+    if (js_result != nullptr) {
+        napi_resolve_deferred(env, data->deferred, js_result);
+    } else {
+        napi_reject_deferred(env, data->deferred, MakeString(env, "Failed to build result"));
+    }
+}
+
+// installCia(fd: number, fileName: string, onProgress?: (done, total, subIndex) => void)
+//   : Promise<CiaInstallResult>
+napi_value InstallCia(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
+    int32_t fd = -1;
+    std::string file_name;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        napi_get_value_int32(env, argv[0], &fd) != napi_ok ||
+        !GetStdStringArg(env, argv[1], file_name)) {
+        napi_throw_type_error(env, nullptr, "installCia requires (fd: number, fileName: string)");
+        return nullptr;
+    }
+
+    napi_value promise = nullptr;
+    napi_deferred deferred = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok) {
+        napi_throw_error(env, nullptr, "Failed to create installCia promise");
+        return nullptr;
+    }
+
+    auto data = std::make_unique<CiaInstallWorkData>();
+    data->deferred = deferred;
+    data->file_name = file_name;
+    data->fd = fd >= 0 ? ::dup(fd) : -1;
+
+    napi_value resource_name = nullptr;
+    napi_create_string_utf8(env, "AzaharInstallCia", NAPI_AUTO_LENGTH, &resource_name);
+
+    if (argc >= 3) {
+        napi_valuetype cb_type = napi_undefined;
+        if (napi_typeof(env, argv[2], &cb_type) == napi_ok && cb_type == napi_function) {
+            if (napi_create_threadsafe_function(env, argv[2], nullptr, resource_name, 0, 1, nullptr,
+                                                nullptr, nullptr, CiaProgressCallJs,
+                                                &data->progress_tsfn) != napi_ok) {
+                data->progress_tsfn = nullptr;
+            }
+        }
+    }
+
+    auto fail = [&](const char* msg) {
+        if (data->progress_tsfn != nullptr) {
+            napi_release_threadsafe_function(data->progress_tsfn, napi_tsfn_release);
+        }
+        if (data->fd >= 0) {
+            ::close(data->fd);
+        }
+        AzaharOhos::CiaInstallResult err{};
+        err.code = AzaharOhos::CiaInstallCode::ErrorInternal;
+        err.message = msg;
+        napi_resolve_deferred(env, deferred, MakeCiaInstallResult(env, err));
+        return promise;
+    };
+
+    if (napi_create_async_work(env, nullptr, resource_name, CiaInstallExecute, CiaInstallComplete,
+                               data.get(), &data->work) != napi_ok) {
+        return fail("创建安装任务失败");
+    }
+    if (napi_queue_async_work(env, data->work) != napi_ok) {
+        napi_delete_async_work(env, data->work);
+        return fail("提交安装任务失败");
+    }
+    (void)data.release();
+    return promise;
+}
+
+// getInstalledAppContentPath(titleId: string): string
+napi_value GetInstalledAppContentPath(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    std::string tid_text;
+    uint64_t tid = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        !GetStdStringArg(env, argv[0], tid_text) || !AzaharOhos::ParseTitleId(tid_text, tid)) {
+        return MakeString(env, "");
+    }
+    return MakeString(env, AzaharOhos::GetInstalledAppContentPath(tid));
+}
+
+// uninstallTitle(titleId: string): boolean
+napi_value UninstallTitle(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    std::string tid_text;
+    uint64_t tid = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        !GetStdStringArg(env, argv[0], tid_text) || !AzaharOhos::ParseTitleId(tid_text, tid)) {
+        return MakeBool(env, false);
+    }
+    return MakeBool(env, AzaharOhos::UninstallTitle(tid));
 }
 
 // getRuntimeStats(): RuntimeStats
@@ -1167,6 +1473,14 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"deleteSaveState", nullptr, DeleteSaveState, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"listSaveStates", nullptr, ListSaveStates, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"parseRomMetadataPath", nullptr, ParseRomMetadataPath, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"inspectCia", nullptr, InspectCia, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"installCia", nullptr, InstallCia, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getInstalledAppContentPath", nullptr, GetInstalledAppContentPath, nullptr, nullptr,
+         nullptr, napi_default, nullptr},
+        {"uninstallTitle", nullptr, UninstallTitle, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"parseRomMetadata", nullptr, ParseRomMetadata, nullptr, nullptr, nullptr, napi_default,
          nullptr},
