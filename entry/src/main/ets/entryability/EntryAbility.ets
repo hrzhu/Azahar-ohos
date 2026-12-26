@@ -1,14 +1,23 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import azaharNapi from 'libentry.so';
+import { APP_STORAGE_IS_DARK, APP_STORAGE_THEME_ID, ThemeStore } from '../store/ThemeStore';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharAbility';
 
 export default class EntryAbility extends UIAbility {
+  private syncColorMode(colorMode?: ConfigurationConstant.ColorMode): void {
+    const isDark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate<boolean>(APP_STORAGE_IS_DARK, isDark);
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onCreate');
+    AppStorage.setOrCreate<string>(APP_STORAGE_THEME_ID, 'blue');
+    this.syncColorMode(this.context.config.colorMode);
+    ThemeStore.getInstance().init(this.context).catch(() => {});
     try {
       const defaultRomPath: string =
         azaharNapi.initEnv(this.context.filesDir, this.context.resourceManager);
@@ -19,6 +28,10 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Failed to initialize Azahar env: %{public}s', JSON.stringify(err));
     }
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.syncColorMode(newConfig.colorMode);
   }
 
   onDestroy(): void {
@@ -38,7 +51,7 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, TAG, 'Failed to load content. Cause: %{public}s', JSON.stringify(err));
         return;
       }
-      hilog.info(DOMAIN, TAG, 'Succeeded in loading smoke page.');
+      hilog.info(DOMAIN, TAG, 'Succeeded in loading home page.');
     });
 
     try {

@@ -2,95 +2,111 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#000000"
+      "value": "#1B1B1F"
     },
     {
       "name": "azahar_page_bg",
-      "value": "#000000"
+      "value": "#1B1B1F"
     },
     {
       "name": "azahar_card_bg",
-      "value": "#1C1D1F"
+      "value": "#1B1B1F"
     },
     {
       "name": "azahar_card_pressed",
-      "value": "#2A2C30"
+      "value": "#2A2B33"
     },
     {
       "name": "azahar_input_bg",
-      "value": "#25272B"
+      "value": "#45464F"
     },
     {
       "name": "azahar_text_primary",
-      "value": "#E5FFFFFF"
+      "value": "#E4E1E6"
     },
     {
       "name": "azahar_text_secondary",
-      "value": "#99FFFFFF"
+      "value": "#C6C5D0"
     },
     {
       "name": "azahar_text_tertiary",
-      "value": "#66FFFFFF"
+      "value": "#90909A"
     },
     {
       "name": "azahar_accent",
-      "value": "#317AF7"
+      "value": "#B7C4FF"
     },
     {
       "name": "azahar_accent_soft",
-      "value": "#2B317AF7"
+      "value": "#0039B5"
     },
     {
       "name": "azahar_danger",
-      "value": "#E85D4A"
+      "value": "#FFB4AB"
     },
     {
       "name": "azahar_danger_soft",
-      "value": "#33E85D4A"
+      "value": "#93000A"
     },
     {
       "name": "azahar_warning",
-      "value": "#F59E0B"
+      "value": "#FBBF24"
     },
     {
       "name": "azahar_warning_soft",
-      "value": "#2EF59E0B"
+      "value": "#451A03"
     },
     {
       "name": "azahar_divider",
-      "value": "#1AFFFFFF"
+      "value": "#45464F"
     },
     {
       "name": "azahar_badge_3ds",
-      "value": "#2B317AF7"
+      "value": "#0039B5"
     },
     {
       "name": "azahar_badge_3ds_text",
-      "value": "#60A5FA"
+      "value": "#DCE1FF"
     },
     {
       "name": "azahar_badge_cci",
-      "value": "#2B14B8A6"
+      "value": "#004F52"
     },
     {
       "name": "azahar_badge_cci_text",
-      "value": "#2DD4BF"
+      "value": "#DCFFFB"
     },
     {
       "name": "azahar_badge_cxi",
-      "value": "#2B8B5CF6"
+      "value": "#5A00B5"
     },
     {
       "name": "azahar_badge_cxi_text",
-      "value": "#A78BFA"
+      "value": "#F4DCFF"
     },
     {
       "name": "azahar_badge_3dsx",
-      "value": "#2BF59E0B"
+      "value": "#8C3D00"
     },
     {
       "name": "azahar_badge_3dsx_text",
-      "value": "#FBBF24"
+      "value": "#FFEBDC"
+    },
+    {
+      "name": "m3_surface_container",
+      "value": "#23242B"
+    },
+    {
+      "name": "m3_secondary_container",
+      "value": "#424659"
+    },
+    {
+      "name": "m3_on_secondary_container",
+      "value": "#DEE1F9"
+    },
+    {
+      "name": "m3_outline_variant",
+      "value": "#45464F"
     }
   ]
 }
