@@ -62,6 +62,9 @@ export struct InGameMenu {
   @Prop hapticFeedbackEnabled: boolean = true;
   @Prop autoHidePadOnGamepad: boolean = true;
   @Prop showFpsOverlay: boolean = true;
+  @Prop spirvShaderGen: boolean = true;
+  @Prop disableSpirvOptimizer: boolean = true;
+  @Prop useDiskShaderCache: boolean = true;
   @Prop asyncShaderCompilation: boolean = false;
   @Prop topAvoidVp: number = 12;
   @Prop bottomAvoidVp: number = 8;
@@ -101,6 +104,9 @@ export struct InGameMenu {
   onToggleHaptic: (enabled: boolean) => void = () => {};
   onToggleAutoHideGamepad: (enabled: boolean) => void = () => {};
   onToggleShowFps: (show: boolean) => void = () => {};
+  onToggleSpirvShaderGen: (enabled: boolean) => void = () => {};
+  onToggleDisableSpirvOptimizer: (enabled: boolean) => void = () => {};
+  onToggleUseDiskShaderCache: (enabled: boolean) => void = () => {};
   onToggleAsyncShader: (enabled: boolean) => void = () => {};
   onOpenGamepadMapping: () => void = () => {};
   onCloseGamepadMapping: () => void = () => {};
@@ -694,6 +700,33 @@ export struct InGameMenu {
                 this.showFpsOverlay,
                 (checked: boolean) => {
                   this.onToggleShowFps(checked);
+                }
+              )
+
+              this.inlineSwitchRowBuilder(
+                '启用 SPIR-V 着色器',
+                '使用 SPIR-V 模拟着色器（重启后生效）',
+                this.spirvShaderGen,
+                (checked: boolean) => {
+                  this.onToggleSpirvShaderGen(checked);
+                }
+              )
+
+              this.inlineSwitchRowBuilder(
+                '禁用 SPIR-V 优化器',
+                '跳过优化以减少卡顿（重启后生效）',
+                this.disableSpirvOptimizer,
+                (checked: boolean) => {
+                  this.onToggleDisableSpirvOptimizer(checked);
+                }
+              )
+
+              this.inlineSwitchRowBuilder(
+                '磁盘着色器缓存',
+                '缓存着色器到本地磁盘（重启后生效）',
+                this.useDiskShaderCache,
+                (checked: boolean) => {
+                  this.onToggleUseDiskShaderCache(checked);
                 }
               )
 

@@ -138,6 +138,9 @@ struct EmulationPage {
   @State hapticFeedbackEnabled: boolean = true;
   @State autoHidePadOnGamepad: boolean = true;
   @State showFpsOverlay: boolean = true;
+  @State spirvShaderGen: boolean = true;
+  @State disableSpirvOptimizer: boolean = true;
+  @State useDiskShaderCache: boolean = true;
   @State asyncShaderCompilation: boolean = false;
 
   // In-game menu, save states & gamepad mapping state
@@ -309,6 +312,9 @@ struct EmulationPage {
     this.hapticFeedbackEnabled = prefs.hapticFeedbackEnabled;
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
     this.showFpsOverlay = prefs.showFpsOverlay;
+    this.spirvShaderGen = prefs.spirvShaderGen;
+    this.disableSpirvOptimizer = prefs.disableSpirvOptimizer;
+    this.useDiskShaderCache = prefs.useDiskShaderCache;
     this.asyncShaderCompilation = prefs.asyncShaderCompilation;
     this.isMuted = !prefs.audioEnabled;
 
@@ -1191,6 +1197,48 @@ struct EmulationPage {
     this.controlStore.setShowFpsOverlay(show).catch(() => {});
   }
 
+  private handleSetSpirvShaderGen(enabled: boolean): void {
+    if (this.spirvShaderGen === enabled) {
+      return;
+    }
+    this.spirvShaderGen = enabled;
+    try {
+      azaharNapi.setSpirvShaderGen(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setSpirvShaderGen failed: %{public}s', JSON.stringify(err));
+    }
+    this.controlStore.setSpirvShaderGen(enabled).catch(() => {});
+    this.showToast('已保存，重启游戏后生效');
+  }
+
+  private handleSetDisableSpirvOptimizer(enabled: boolean): void {
+    if (this.disableSpirvOptimizer === enabled) {
+      return;
+    }
+    this.disableSpirvOptimizer = enabled;
+    try {
+      azaharNapi.setDisableSpirvOptimizer(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setDisableSpirvOptimizer failed: %{public}s', JSON.stringify(err));
+    }
+    this.controlStore.setDisableSpirvOptimizer(enabled).catch(() => {});
+    this.showToast('已保存，重启游戏后生效');
+  }
+
+  private handleSetUseDiskShaderCache(enabled: boolean): void {
+    if (this.useDiskShaderCache === enabled) {
+      return;
+    }
+    this.useDiskShaderCache = enabled;
+    try {
+      azaharNapi.setUseDiskShaderCache(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setUseDiskShaderCache failed: %{public}s', JSON.stringify(err));
+    }
+    this.controlStore.setUseDiskShaderCache(enabled).catch(() => {});
+    this.showToast('已保存，重启游戏后生效');
+  }
+
   /**
    * Upstream RasterizerVulkan latches async_shader_compilation at init, so the toggle is
    * persisted + forwarded to C++ now and takes effect on the next restart/launch.
@@ -1559,6 +1607,9 @@ struct EmulationPage {
           hapticFeedbackEnabled: this.hapticFeedbackEnabled,
           autoHidePadOnGamepad: this.autoHidePadOnGamepad,
           showFpsOverlay: this.showFpsOverlay,
+          spirvShaderGen: this.spirvShaderGen,
+          disableSpirvOptimizer: this.disableSpirvOptimizer,
+          useDiskShaderCache: this.useDiskShaderCache,
           asyncShaderCompilation: this.asyncShaderCompilation,
           topAvoidVp: this.topAvoidVp,
           bottomAvoidVp: this.bottomAvoidVp,
@@ -1618,6 +1669,15 @@ struct EmulationPage {
           },
           onToggleAutoHideGamepad: (enabled: boolean) => {
             this.handleSetAutoHideOnGamepad(enabled);
+          },
+          onToggleSpirvShaderGen: (enabled: boolean) => {
+            this.handleSetSpirvShaderGen(enabled);
+          },
+          onToggleDisableSpirvOptimizer: (enabled: boolean) => {
+            this.handleSetDisableSpirvOptimizer(enabled);
+          },
+          onToggleUseDiskShaderCache: (enabled: boolean) => {
+            this.handleSetUseDiskShaderCache(enabled);
           },
           onToggleAsyncShader: (enabled: boolean) => {
             this.handleSetAsyncShader(enabled);
