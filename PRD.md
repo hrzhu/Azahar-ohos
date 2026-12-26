@@ -1,11 +1,11 @@
-# Azahar for HarmonyOS NEXT 产品需求文档（PRD）
+# 素荣（Surong）产品需求文档（PRD）
 
 ## 1. 文档元信息与变更记录
 
 | 字段 | 内容 |
 | :--- | :--- |
-| **产品名称（桌面显示名）** | `Azahar`（可在提审前按需调整中文副标题/商店名称） |
-| **包名（`bundleName`）** | `com.hachi.azahar_ohos` |
+| **产品名称（桌面显示名）** | `素荣`（非官方社区移植独立品牌，应用名与包名均避免包含 `Azahar`） |
+| **包名（`bundleName`）** | `com.hachi.surong` |
 | **当前版本目标** | `v1.0.0`（MVP 单机手机版） |
 | **上游核心基准** | [azahar-emu/azahar](https://github.com/azahar-emu/azahar/tree/2127.1.1) Tag `2127.1.1` |
 | **开源协议** | GPLv3+（衍生代码公开发布时需履行对应源码开源义务） |
@@ -31,6 +31,7 @@
 | 2026-12-25 | v1.0.7 | 补充 Game Controller Kit C API（`libohgame_controller.z.so`）`@since 21` 实查结论与运行时 `dlopen`/`dlsym` API 20 优雅降级策略；新增 `ohos.permission.VIBRATE` 静默普通权限支持 `FR-04` 虚拟手柄触感反馈，权限基线更新为仅声明 2 项静默权限 | `docs(prd): 同步 Game Controller Kit API 21 动态加载兼容策略与 VIBRATE 静默权限基线` |
 | 2026-12-25 | v1.0.8 | 新增「异步着色器编译（Async Shaders）」开关：缓解 Vulkan 后端首次触发新场景/特效时同步管线编译导致的瞬时掉帧（真机《ALBW》实测单秒跌至 ~14 FPS）；实查上游 `RasterizerVulkan` 仅在构造时读取 `async_shader_compilation`，确定为重启游戏后生效；GLES 后端强制保持关闭作为安全回退；默认关闭以便真机前后对比 | `docs(prd): 新增异步着色器编译开关需求与 GLES 安全回退策略` |
 | 2026-12-25 | v1.0.9 | 删除 `FR-07`（应用内首次启动隐私弹窗）及 `rawfile/privacy.html`/`PrivacyDialog` 规划（隐私声明统一由华为 AGC 商店标准托管服务提供，仅在「关于」页保留离线单机合规说明）；回填 Phase 2 与 Phase 3（含异步着色器编译）真机验收结论；更新第 10 节断网回归清单与双静默权限审计口径 | `docs(prd): 移除应用内隐私弹窗需求并同步 Phase 2/3 实测结论至 v1.0.9` |
+| 2026-12-27 | v1.0.10 | 去品牌化与商标合规调整：因本项目为非官方 HarmonyOS NEXT 移植，将应用显示名更名为「素荣」、包名迁移为 `com.hachi.surong`；同步更新全部面向用户的 UI 文案、存档导出文件名（`surong_saves_*.zip`）、沙箱数据目录（`/files/surong/`）及 Preferences 名称（`surong_*`）；在「关于」页明确标注非官方移植与无隶属关系声明并保留 GPLv3+ 上游致谢；内部代码标识符与 `third_party/azahar` 子模块路径保持不变 | `docs(prd): 去品牌化迁移至素荣（com.hachi.surong）并补充非官方移植合规规范` |
 
 ---
 
@@ -53,6 +54,9 @@
 4. **原生音频与外设接口**
    - 音频放弃 Cubeb/OpenAL/Oboe，直接使用鸿蒙 NDK **OHAudio** 实现轻量级低延迟 PCM 输出。
    - 物理手柄通过运行时 `dlopen`/`dlsym` 动态加载 **Game Controller Kit C API**（`libohgame_controller.z.so`，实查符号为 `@since 21`），仅解析 `@since 21` 接口；API 20 机型优雅降级不崩溃，`libentry.so` 保持 100% API 20 动态依赖兼容。
+5. **独立品牌与非官方移植标识边界（`v1.0.10` 新增）**
+   - 本项目属于基于上游 Azahar 开源代码的**非官方 HarmonyOS NEXT 移植版本**，为避免商标与品牌混淆，应用展示名（`素荣`）、包名（`com.hachi.surong`）、面向用户的 UI 文案、存档导出文件名（`surong_saves_*.zip`）及沙箱数据路径（`/files/surong/`、`surong_game_library`、`surong_control_preferences`）均不包含 `Azahar` 名称。
+   - 同时严格履行 GPLv3+ 协议义务：在「关于」页清晰说明本项目为非官方衍生移植、与上游 Azahar 官方团队无隶属关系，并完整保留上游版本基准（Tag `2127.1.1`）、开源许可声明与仓库致谢；内部代码标识符（如 C++ `namespace AzaharOhos`、颜色 token `azahar_*`）及 `third_party/azahar` 子模块路径保持稳定，降低不必要的代码改动与回归风险。
 
 ---
 
@@ -66,7 +70,7 @@
    - 禁止擅自修改、降级或套用早期 DevEco Studio（如 4.x / 5.x）的旧字段与已废弃构建语法。
    - 命令行验证（如 `hvigorw`、`ohpm`、CMake/NDK、`hdc`）需与 DevEco Studio `26.0.1` 配套工具链保持一致；若当前代理环境中无法直接调用 GUI Sync，修改配置后必须明确列出需要开发者在 DevEco Studio `26.0.1` 中执行的验证步骤。
 2. **基于现有手动工程增量开发**：
-   - 工程由开发者在 DevEco Studio `26.0.1` 中通过 **`Native C++`** 模板手动创建：`bundleName` 为 `com.hachi.azahar_ohos`，`moduleName` 为 `entry`，Compatible SDK 为 `6.0.0（API 20）`，设备类型仅 `Phone`，C++ 标准在向导中选择 **`Toolchain Default`**（因向导未提供 `C++20` 选项）。
+   - 工程由开发者在 DevEco Studio `26.0.1` 中通过 **`Native C++`** 模板手动创建：`bundleName` 已于 `v1.0.10` 统一迁移为 `com.hachi.surong`（变更 `bundleName` 后须在 DevEco Studio 的 **Signing Configs** 重新签发对应 `.p7b` Profile），`moduleName` 为 `entry`，Compatible SDK 为 `6.0.0（API 20）`，设备类型仅 `Phone`，C++ 标准在向导中选择 **`Toolchain Default`**（因向导未提供 `C++20` 选项）。
    - Phase 1 须核查 `entry/build-profile.json5` 的 `cppFlags` 不含冲突的旧 `-std=` 参数，并在顶层 `CMakeLists.txt` 中统一强制开启 `C++20`（`set(CMAKE_CXX_STANDARD 20)`）。
    - **禁止推倒重建或覆盖 IDE 生成的基础工程脚手架**，必须在现有模板上做增量修改；原生共享库统一沿用默认模板生成的 `libentry.so`（对应 `CMakeLists.txt`、`entry/oh-package.json5`、`entry/src/main/cpp/types/libentry/Index.d.ts` 与全部 ArkTS 引用）。
 3. **双版本边界意识**：
@@ -153,7 +157,7 @@ azahar-ohos/
 ├── third_party/
 │   └── azahar/                       # Git Submodule，锁定 tag 2127.1.1
 ├── AppScope/
-│   └── app.json5                     # bundleName: com.hachi.azahar_ohos
+│   └── app.json5                     # bundleName: com.hachi.surong（桌面名：素荣）
 └── entry/
     ├── build-profile.json5           # DevEco Studio 26.0.1 / arm64-v8a / Release -O3 / c++_shared / ThinLTO
     └── src/main/
@@ -231,8 +235,8 @@ azahar-ohos/
 - **图形**：渲染后端（Vulkan / OpenGL ES 3.2）、内部分辨率（1x / 2x）、帧率限制开关（开启可稳定节奏与控制发热，映射上游 `frame_limit` 100% / 0%）、异步着色器编译（仅对 Vulkan 生效，与悬浮菜单共用同一持久化偏好）、显示 FPS 浮窗。
 - **音频**：启用音频（总开关，与游戏内静音状态双向同步）。
 - **操控与显示**：默认屏幕布局偏好（自动 / 竖屏上下 / 横屏并排 / 横屏单屏聚焦）、虚拟按键不透明度（25% ~ 90%）、触感反馈、连接手柄自动隐藏虚拟按键。
-- **数据管理**：存档目录概览（查看沙箱 `sdmc/`、`nand/`、`states/` 路径与文件/体积统计）与 `.zip` 打包导出备份（经系统 `DocumentViewPicker.save()` 导出至用户自选公共目录，无需新增权限）、清空本地游戏库索引（二次确认，同步释放持久化 URI 授权并清理图标缓存，不删用户原文件）。
-- **关于与合规（`AboutPage`）**：动态读取应用版本号、纯离线单机合规说明（无网络权限，不收集/存储/上传个人信息；隐私政策统一使用华为 AGC 上架流程提供的标准托管隐私声明，应用内不重复做首次启动弹窗）、开源许可声明（明确基于 Azahar `2127.1.1`、GPLv3+ 协议与源码仓库地址，纯文本/可复制展示，不直接拉起外部浏览器）及核心开源依赖致谢。
+- **数据管理**：存档目录概览（查看沙箱 `/files/surong/` 下 `sdmc/`、`nand/`、`states/` 路径与文件/体积统计）与 `.zip` 打包导出备份（默认命名 `surong_saves_YYYYMMDD_HHMMSS.zip`，经系统 `DocumentViewPicker.save()` 导出至用户自选公共目录，无需新增权限）、清空本地游戏库索引（二次确认，同步释放持久化 URI 授权并清理图标缓存，不删用户原文件）。
+- **关于与合规（`AboutPage`）**：动态读取应用版本号、纯离线单机合规说明（无网络权限，不收集/存储/上传个人信息；隐私政策统一使用华为 AGC 上架流程提供的标准托管隐私声明，应用内不重复做首次启动弹窗）、非官方移植声明（明确标注「素荣（`com.hachi.surong`）」与上游 Azahar 官方团队无隶属关系）、开源许可声明（明确基于 Azahar `2127.1.1`、GPLv3+ 协议与源码仓库地址，纯文本/可复制展示，不直接拉起外部浏览器）及核心开源依赖致谢。
 
 > **隐私合规边界说明（v1.0.9 修订）**：已移除原 `FR-07`（应用内首次启动离线隐私弹窗）及 `rawfile/privacy.html`、`PrivacyDialog` 规划。应用隐私政策由华为 AppGallery Connect 商店标准托管服务统一提供与呈现，应用内仅在「关于」页保留离线单机合规声明。
 
@@ -247,7 +251,7 @@ azahar-ohos/
 | **热管理与功耗** | FastInterp 较 JIT CPU 负载更高，默认采用 `1x` 分辨率并开启帧率限制，减少无意义的空转耗电与过热降频。 |
 | **视觉与交互体验** | 完整适配浅色/深色模式、字体缩放安全布局与安全区避让；页面层级与间距符合 HarmonyOS-Design。 |
 | **权限与安全** | `module.json5` **有且仅声明 2 项**系统静默普通权限（`system_grant`，无运行时弹窗）：`ohos.permission.FILE_ACCESS_PERSIST`（持久化用户主动选取的 ROM URI）与 `ohos.permission.VIBRATE`（`FR-04` 虚拟手柄触感反馈）；严禁声明 `ohos.permission.INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限；无任何埋点、第三方广告 SDK 或热更新代码。 |
-| **开源与商店合规** | 严格遵循 GPLv3+ 义务（公开发布包时同步提供对应衍生源码获取方式）；应用内零商业 ROM/BIOS/密钥；上架截图与演示素材仅使用开源自制程序（Homebrew）。 |
+| **开源与商店合规** | 严格遵循 GPLv3+ 义务（公开发布包时同步提供对应衍生源码获取方式）；应用名（`素荣`）、包名（`com.hachi.surong`）、图标与用户侧文案避免冒用或混淆上游 `Azahar` 品牌，并在「关于」页明确声明非官方移植属性；应用内零商业 ROM/BIOS/密钥；上架截图与演示素材仅使用开源自制程序（Homebrew）。 |
 
 ---
 
@@ -328,4 +332,5 @@ azahar-ohos/
 - [ ] **离线冷启动与隐私合规**：清空应用数据后开启**飞行模式**冷启动，确认直接进入游戏库空状态且无联网报错；进入「设置 → 关于与合规」，确认离线单机说明、动态版本号、Azahar `2127.1.1` 与 GPLv3+ 开源声明完整可读（且不拉起外部浏览器）；确认华为 AGC 控制台已配置标准托管隐私政策声明。
 - [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及沙箱存档 `.zip` 导出至系统「文件管理」。
 - [ ] **文件与异常健壮性**：验证导入损坏文件、取消文件选择器、原 ROM 文件被移走后再点击启动、无存档时点击导出及清空游戏库索引等边界场景，均给出友好中文提示且不崩溃。
+- [ ] **品牌与非官方移植合规核查**：确认应用名（`素荣`）、包名（`com.hachi.surong`）、桌面图标与名称、首页/设置/菜单文案及导出存档文件名（`surong_saves_*.zip`）均不含 `Azahar` 品牌词且图标不与上游官方 Logo 混淆；「关于」页清晰声明非官方衍生移植属性并完整保留 GPLv3+ 上游署名与仓库地址。
 - [ ] **合规素材与二进制核查**：确认应用内不含任何商业 ROM/BIOS/密钥、联网请求及外部下载链接；`libentry.so` 零 `RWE` 段且 `DT_NEEDED` 100% 兼容 API 20；商店截屏素材全部来自开源 Homebrew。
