@@ -149,7 +149,7 @@ export function inspectSaveDirectories(): SaveOverview {
   const states: SaveDirStat = buildSingleDirStat(
     'states',
     'states/（即时存档）',
-    '悬浮菜单 1~5 号快捷即时存档槽位',
+    '悬浮菜单 1~2 号快捷即时存档槽位',
     dirs.statesDir
   );
 

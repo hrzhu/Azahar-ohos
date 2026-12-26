@@ -43,7 +43,7 @@ struct SaveDirectories {
 };
 
 constexpr int32_t kMinSaveStateSlot = 1;
-constexpr int32_t kMaxSaveStateSlot = 5;
+constexpr int32_t kMaxSaveStateSlot = 2;
 
 enum class SaveStateErrorCode : int32_t {
     Success = 0,
@@ -174,7 +174,7 @@ public:
     std::vector<GamepadButtonBinding> GetGamepadButtonMapping() const;
     void ResetGamepadMapping();
 
-    /// Thread-safe 5-slot Save States (works safely in both Running and Paused states)
+    /// Thread-safe 2-slot Save States (works safely in both Running and Paused states)
     SaveStateResult SaveState(int32_t slot);
     SaveStateResult LoadState(int32_t slot);
     bool DeleteSaveState(int32_t slot);

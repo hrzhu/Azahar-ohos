@@ -102,7 +102,7 @@ export class SaveStateErrorCodeValue {
 
 export class SaveStateSlotRange {
   static readonly MIN: number = 1;
-  static readonly MAX: number = 5;
+  static readonly MAX: number = 2;
 }
 
 export function getBackendLabel(backend: number): string {
@@ -271,7 +271,7 @@ export function getSaveStateErrorMessage(code: number, rawMessage?: string): str
     case SaveStateErrorCodeValue.SUCCESS:
       return detail.length > 0 ? detail : '操作成功';
     case SaveStateErrorCodeValue.INVALID_SLOT:
-      return '存档槽位无效（仅支持 1 ~ 5 号槽位）';
+      return '存档槽位无效（仅支持 1 ~ 2 号槽位）';
     case SaveStateErrorCodeValue.NOT_RUNNING:
       return '当前没有进行中的游戏会话，无法存取即时存档';
     case SaveStateErrorCodeValue.SLOT_NOT_FOUND:

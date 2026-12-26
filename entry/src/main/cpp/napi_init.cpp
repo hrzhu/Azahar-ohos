@@ -746,7 +746,7 @@ napi_value ResetGamepadMapping(napi_env env, napi_callback_info /*info*/) {
 }
 
 // ============================================================================
-// Phase 3A: Save States (Slots 1 ~ 5)
+// Phase 3A: Save States (Slots 1 ~ 2)
 // ============================================================================
 
 // saveState(slot: number): SaveStateResult
@@ -754,7 +754,7 @@ napi_value SaveState(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
-        napi_throw_type_error(env, nullptr, "saveState requires slot number (1~5)");
+        napi_throw_type_error(env, nullptr, "saveState requires slot number (1~2)");
         return nullptr;
     }
     int32_t slot = 0;
@@ -770,7 +770,7 @@ napi_value LoadState(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
-        napi_throw_type_error(env, nullptr, "loadState requires slot number (1~5)");
+        napi_throw_type_error(env, nullptr, "loadState requires slot number (1~2)");
         return nullptr;
     }
     int32_t slot = 0;
@@ -786,7 +786,7 @@ napi_value DeleteSaveState(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
-        napi_throw_type_error(env, nullptr, "deleteSaveState requires slot number (1~5)");
+        napi_throw_type_error(env, nullptr, "deleteSaveState requires slot number (1~2)");
         return nullptr;
     }
     int32_t slot = 0;

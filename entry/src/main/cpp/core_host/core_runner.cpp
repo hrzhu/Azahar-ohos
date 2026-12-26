@@ -1004,7 +1004,7 @@ SaveStateResult CoreRunner::LoadState(int32_t slot) {
 SaveStateResult CoreRunner::ExecuteSaveStateRequest(SaveStateOp op, int32_t slot) {
     if (slot < kMinSaveStateSlot || slot > kMaxSaveStateSlot) {
         return {false, SaveStateErrorCode::InvalidSlot,
-                "即时存档槽位无效（仅支持 1 ~ 5 号槽位）"};
+                "即时存档槽位无效（仅支持 1 ~ 2 号槽位）"};
     }
 
     std::scoped_lock lock(control_mutex_);

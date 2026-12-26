@@ -1404,7 +1404,7 @@ struct EmulationPage {
         .focusable(false)
       }
 
-      // In-game floating menu (5-slot save states, display/input quick toggles, gamepad mapping)
+      // In-game floating menu (2-slot save states, display/input quick toggles, gamepad mapping)
       if (this.menuVisible) {
         InGameMenu({
           gameTitle: this.gameTitle,

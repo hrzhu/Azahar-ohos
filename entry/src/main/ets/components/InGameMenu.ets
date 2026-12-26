@@ -387,9 +387,9 @@ export struct InGameMenu {
           }
           .width('100%')
 
-          // 2. Save States (Slots 1 ~ 5)
+          // 2. Save States (Slots 1 ~ 2)
           Column({ space: 6 }) {
-            this.sectionTitleBuilder('即时存档', this.saveStateBusy ? '处理中...' : '槽位 1 ~ 5')
+            this.sectionTitleBuilder('即时存档', this.saveStateBusy ? '处理中...' : '槽位 1 ~ 2')
 
             ForEach(this.saveSlots, (slot: SaveStateSlotInfo) => {
               this.saveSlotRowBuilder(slot)
