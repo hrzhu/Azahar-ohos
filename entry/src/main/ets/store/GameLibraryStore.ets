@@ -12,7 +12,7 @@ const PREFS_NAME: string = 'surong_game_library';
 const KEY_ENTRIES_JSON: string = 'entries_v1';
 const KEY_SORT_MODE: string = 'sort_mode_v1';
 
-export type LibrarySortMode = 'recent' | 'name';
+export type LibrarySortMode = 'recent' | 'added' | 'name';
 
 export interface GameEntry {
   id: string;
@@ -20,6 +20,7 @@ export interface GameEntry {
   fileName: string;
   title: string;
   publisher: string;
+  regions: string;
   format: string;
   productCode: string;
   programId: string;
@@ -54,6 +55,7 @@ function sanitizeEntry(raw: Partial<GameEntry>): GameEntry | null {
     fileName: fileName,
     title: raw.title !== undefined && raw.title.length > 0 ? raw.title : fileName,
     publisher: raw.publisher ?? '',
+    regions: raw.regions ?? '',
     format: raw.format ?? 'ROM',
     productCode: raw.productCode ?? '',
     programId: raw.programId ?? '',
@@ -104,7 +106,11 @@ export class GameLibraryStore {
       this.entries = loaded;
 
       const savedSort: string = this.prefs.getSync(KEY_SORT_MODE, 'recent') as string;
-      this.sortMode = savedSort === 'name' ? 'name' : 'recent';
+      if (savedSort === 'name' || savedSort === 'added') {
+        this.sortMode = savedSort;
+      } else {
+        this.sortMode = 'recent';
+      }
       this.initialized = true;
       hilog.info(DOMAIN, TAG, 'Loaded %{public}d library entries (sort=%{public}s)',
         this.entries.length, this.sortMode);
@@ -167,6 +173,7 @@ export class GameLibraryStore {
         fileName: incoming.fileName,
         title: incoming.title,
         publisher: incoming.publisher,
+        regions: incoming.regions,
         format: incoming.format,
         productCode: incoming.productCode,
         programId: incoming.programId,
@@ -213,6 +220,7 @@ export class GameLibraryStore {
       fileName: newData.fileName,
       title: newData.title,
       publisher: newData.publisher,
+      regions: newData.regions,
       format: newData.format,
       productCode: newData.productCode,
       programId: newData.programId,
@@ -240,6 +248,41 @@ export class GameLibraryStore {
       updatedExisting: true,
       replacedIconPath: replacedIconPath,
     };
+  }
+
+  async updateMetadataFields(
+    id: string,
+    publisher: string,
+    regions: string,
+    productCode: string,
+    programId: string
+  ): Promise<GameEntry[]> {
+    const idx: number = this.entries.findIndex((item: GameEntry) => item.id === id);
+    if (idx < 0) {
+      return this.getEntriesSnapshot();
+    }
+    const cur: GameEntry = this.entries[idx];
+    let changed: boolean = false;
+    if (publisher.length > 0 && cur.publisher !== publisher) {
+      cur.publisher = publisher;
+      changed = true;
+    }
+    if (regions.length > 0 && cur.regions !== regions) {
+      cur.regions = regions;
+      changed = true;
+    }
+    if (productCode.length > 0 && cur.productCode !== productCode) {
+      cur.productCode = productCode;
+      changed = true;
+    }
+    if (programId.length > 0 && cur.programId !== programId) {
+      cur.programId = programId;
+      changed = true;
+    }
+    if (changed) {
+      await this.persistEntries();
+    }
+    return this.getEntriesSnapshot();
   }
 
   async markPlayed(id: string): Promise<GameEntry[]> {
@@ -294,6 +337,8 @@ export class GameLibraryStore {
       ? entries.slice()
       : entries.filter((item: GameEntry) => {
         return item.title.toLowerCase().indexOf(trimmed) >= 0 ||
+          item.publisher.toLowerCase().indexOf(trimmed) >= 0 ||
+          item.regions.toLowerCase().indexOf(trimmed) >= 0 ||
           item.fileName.toLowerCase().indexOf(trimmed) >= 0 ||
           item.format.toLowerCase().indexOf(trimmed) >= 0 ||
           item.productCode.toLowerCase().indexOf(trimmed) >= 0;
@@ -306,6 +351,12 @@ export class GameLibraryStore {
           return cmp;
         }
         return b.addedAt - a.addedAt;
+      }
+      if (sortMode === 'added') {
+        if (a.addedAt !== b.addedAt) {
+          return b.addedAt - a.addedAt;
+        }
+        return a.title.localeCompare(b.title);
       }
       // Recent played first, then most recently added
       if (a.lastPlayedAt !== b.lastPlayedAt) {

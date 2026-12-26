@@ -13,6 +13,17 @@ import {
 } from '../store/GameLibraryStore';
 import { ControlPreferencesStore } from '../store/ControlPreferencesStore';
 import {
+  APP_STORAGE_IS_DARK,
+  APP_STORAGE_THEME_ID,
+  getM3Palette,
+  M3Palette,
+  THEME_OPTIONS,
+  ThemeColorId,
+  ThemeOptionMeta,
+  ThemeStore
+} from '../store/ThemeStore';
+import {
+  backfillMissingRegions,
   deleteIconCacheFile,
   ImportSummary,
   importRomsWithPicker,
@@ -22,23 +33,28 @@ import {
   RelinkRomResult,
   relinkRomWithPicker,
   SandboxRomItem,
-  toDisplayImageUri,
   tryRevokeReadPermission
 } from '../utils/RomManager';
-import {
-  formatFileSize,
-  formatLastPlayed
-} from '../utils/RomFormatUtil';
+import { formatFileSize } from '../utils/RomFormatUtil';
+import { inspectSaveDirectories, SaveOverview } from '../utils/SaveBackupUtil';
 import { LaunchErrorCodeValue } from '../utils/NativeContract';
+import { GameCard } from '../components/GameCard';
+import { GameAboutSheet } from '../components/GameAboutSheet';
+import { HomeOptionsView } from '../components/HomeOptionsView';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharLibraryUI';
+
+const TAB_APPLICATIONS: number = 0;
+const TAB_SEARCH: number = 1;
+const TAB_OPTIONS: number = 2;
 
 export interface EmulationRouteParams {
   gameId: string;
   uri: string;
   fileName: string;
   title: string;
+  iconCachePath?: string;
   isSandbox: boolean;
   uriAuthPersisted: boolean;
 }
@@ -46,21 +62,43 @@ export interface EmulationRouteParams {
 @Entry
 @Component
 struct Index {
+  @State activeTab: number = TAB_APPLICATIONS;
   @State allEntries: GameEntry[] = [];
-  @State displayEntries: GameEntry[] = [];
+  @State homeEntries: GameEntry[] = [];
+  @State searchResults: GameEntry[] = [];
   @State sandboxRoms: SandboxRomItem[] = [];
+  @State saveSummaryText: string = '';
+
+  // Search tab state (matching SearchFragment)
   @State searchQuery: string = '';
-  @State sortMode: LibrarySortMode = 'recent';
+  @State searchFilterChip: string = ''; // '' | 'recent' | 'added' | 'name'
+
   @State isLoading: boolean = true;
+  @State isRefreshing: boolean = false;
   @State isImporting: boolean = false;
   @State topAvoidVp: number = 0;
   @State bottomAvoidVp: number = 0;
   @State brokenIconIds: string[] = [];
+
+  // Bottom sheets
   @State showSandboxSheet: boolean = false;
+  @State showAboutGameSheet: boolean = false;
+  @State selectedGame: GameEntry | null = null;
+  @State showThemeSheet: boolean = false;
+
+  @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
+  @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   private mainWindow: window.Window | null = null;
   private readonly store: GameLibraryStore = GameLibraryStore.getInstance();
+  private readonly themeStore: ThemeStore = ThemeStore.getInstance();
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
+  private readonly gamesListScroller: Scroller = new Scroller();
+  private lastLaunchClickMs: number = 0;
+
+  private p(): M3Palette {
+    return getM3Palette(this.themeId, this.isDark);
+  }
 
   aboutToAppear(): void {
     this.setupAvoidArea();
@@ -81,9 +119,30 @@ struct Index {
   onPageShow(): void {
     if (!this.isLoading) {
       this.allEntries = this.store.getEntriesSnapshot();
-      this.applyFilterAndSort();
+      this.rebuildVisibleLists();
       this.refreshSandboxRoms();
+      this.refreshSaveSummary();
     }
+  }
+
+  onBackPress(): boolean {
+    if (this.showAboutGameSheet) {
+      this.showAboutGameSheet = false;
+      return true;
+    }
+    if (this.showThemeSheet) {
+      this.showThemeSheet = false;
+      return true;
+    }
+    if (this.showSandboxSheet) {
+      this.showSandboxSheet = false;
+      return true;
+    }
+    if (this.activeTab !== TAB_APPLICATIONS) {
+      this.activeTab = TAB_APPLICATIONS;
+      return true;
+    }
+    return false;
   }
 
   private getAbilityContext(): common.UIAbilityContext | null {
@@ -150,13 +209,22 @@ struct Index {
       await Promise.all([
         this.store.init(ctx),
         ControlPreferencesStore.getInstance().init(ctx),
+        this.themeStore.init(ctx),
       ]);
       this.allEntries = this.store.getEntriesSnapshot();
-      this.sortMode = this.store.getSortMode();
-      this.applyFilterAndSort();
+      this.rebuildVisibleLists();
     }
     this.refreshSandboxRoms();
+    this.refreshSaveSummary();
     this.isLoading = false;
+
+    // Silently backfill regions / publisher metadata for entries imported before v1.0.11
+    if (this.allEntries.length > 0) {
+      backfillMissingRegions(this.allEntries).then((updated: GameEntry[]) => {
+        this.allEntries = updated;
+        this.rebuildVisibleLists();
+      }).catch(() => {});
+    }
   }
 
   private refreshSandboxRoms(): void {
@@ -167,8 +235,54 @@ struct Index {
     }
   }
 
-  private applyFilterAndSort(): void {
-    this.displayEntries = this.store.filterAndSort(this.allEntries, this.searchQuery, this.sortMode);
+  private refreshSaveSummary(): void {
+    try {
+      const ov: SaveOverview = inspectSaveDirectories();
+      this.saveSummaryText = ov.totalFileCount > 0
+        ? `共 ${ov.totalFileCount} 个存档文件 · ${formatFileSize(ov.totalBytes)}`
+        : '暂无游戏存档数据';
+    } catch {
+      this.saveSummaryText = '';
+    }
+  }
+
+  private rebuildVisibleLists(): void {
+    // Applications tab: sorted by recent played then added (default order)
+    this.homeEntries = this.store.filterAndSort(this.allEntries, '', 'recent');
+
+    // Search tab: matches Android SearchFragment (empty prompt when query & chip are both unset)
+    const trimmedQuery: string = this.searchQuery.trim();
+    if (trimmedQuery.length === 0 && this.searchFilterChip.length === 0) {
+      this.searchResults = [];
+      return;
+    }
+    let sortMode: LibrarySortMode = 'recent';
+    if (this.searchFilterChip === 'name') {
+      sortMode = 'name';
+    } else if (this.searchFilterChip === 'added') {
+      sortMode = 'added';
+    }
+    let base: GameEntry[] = this.allEntries;
+    if (this.searchFilterChip === 'recent') {
+      const playedOnly: GameEntry[] = this.allEntries.filter((e: GameEntry) => e.lastPlayedAt > 0);
+      base = playedOnly.length > 0 ? playedOnly : this.allEntries;
+    }
+    this.searchResults = this.store.filterAndSort(base, trimmedQuery, sortMode);
+  }
+
+  private handleRefreshLibrary(): void {
+    this.isRefreshing = true;
+    this.allEntries = this.store.getEntriesSnapshot();
+    this.refreshSandboxRoms();
+    this.refreshSaveSummary();
+    backfillMissingRegions(this.allEntries).then((updated: GameEntry[]) => {
+      this.allEntries = updated;
+      this.rebuildVisibleLists();
+      this.isRefreshing = false;
+    }).catch(() => {
+      this.rebuildVisibleLists();
+      this.isRefreshing = false;
+    });
   }
 
   private showToast(message: string): void {
@@ -191,7 +305,7 @@ struct Index {
         alignment: DialogAlignment.Center,
         confirm: {
           value: '知道了',
-          fontColor: $r('app.color.azahar_accent'),
+          fontColor: this.p().primary,
           action: () => {},
         },
       });
@@ -215,16 +329,19 @@ struct Index {
         return;
       }
       this.allEntries = this.store.getEntriesSnapshot();
-      this.applyFilterAndSort();
+      this.rebuildVisibleLists();
 
       const okTotal: number = summary.importedCount + summary.updatedCount;
       if (summary.failedMessages.length === 0) {
         if (summary.importedCount > 0 && summary.updatedCount > 0) {
-          this.showToast(`已导入 ${summary.importedCount} 个、更新 ${summary.updatedCount} 个游戏`);
+          this.showToast(`已添加 ${summary.importedCount} 款、更新 ${summary.updatedCount} 款应用`);
         } else if (summary.importedCount > 0) {
-          this.showToast(`已导入 ${summary.importedCount} 个游戏`);
+          this.showToast(`已添加 ${summary.importedCount} 款应用`);
         } else {
-          this.showToast(`已更新 ${summary.updatedCount} 个游戏记录`);
+          this.showToast(`已更新 ${summary.updatedCount} 条应用记录`);
+        }
+        if (okTotal > 0) {
+          this.activeTab = TAB_APPLICATIONS;
         }
       } else {
         const header: string = okTotal > 0 ? `成功处理 ${okTotal} 个文件，以下文件未导入：\n\n` : '';
@@ -237,15 +354,6 @@ struct Index {
     } finally {
       this.isImporting = false;
     }
-  }
-
-  private async handleSortChange(mode: LibrarySortMode): Promise<void> {
-    if (this.sortMode === mode) {
-      return;
-    }
-    this.sortMode = mode;
-    this.applyFilterAndSort();
-    await this.store.setSortMode(mode);
   }
 
   private async handleRelinkEntry(entry: GameEntry): Promise<void> {
@@ -263,25 +371,28 @@ struct Index {
     }
     this.brokenIconIds = this.brokenIconIds.filter((id: string) => id !== entry.id);
     this.allEntries = this.store.getEntriesSnapshot();
-    this.applyFilterAndSort();
+    this.rebuildVisibleLists();
+    if (this.selectedGame !== null && this.selectedGame.id === entry.id) {
+      this.selectedGame = res.entry;
+    }
     this.showToast('已更新文件位置与授权');
   }
 
   private confirmRemoveEntry(entry: GameEntry): void {
     try {
       this.getUIContext().showAlertDialog({
-        title: '移除游戏记录',
-        message: `仅从游戏库列表中移除「${entry.title}」的索引与图标缓存，不会删除本地磁盘上的原文件。`,
+        title: '移除应用记录',
+        message: `仅从应用列表中移除「${entry.title}」的索引与图标缓存，不会删除本地磁盘上的原文件。`,
         autoCancel: true,
         alignment: DialogAlignment.Center,
         primaryButton: {
           value: '取消',
-          fontColor: $r('app.color.azahar_text_secondary'),
+          fontColor: this.p().onSurfaceVariant,
           action: () => {},
         },
         secondaryButton: {
           value: '移除记录',
-          fontColor: $r('app.color.azahar_danger'),
+          fontColor: this.p().error,
           action: () => {
             this.executeRemoveEntry(entry);
           },
@@ -293,6 +404,7 @@ struct Index {
   }
 
   private async executeRemoveEntry(entry: GameEntry): Promise<void> {
+    this.showAboutGameSheet = false;
     const result: RemoveEntryResult = await this.store.removeEntry(entry.id);
     if (result.removed !== null) {
       if (!result.removed.isSandbox && result.removed.uriAuthPersisted) {
@@ -304,8 +416,8 @@ struct Index {
     }
     this.brokenIconIds = this.brokenIconIds.filter((id: string) => id !== entry.id);
     this.allEntries = result.entries;
-    this.applyFilterAndSort();
-    this.showToast('已移除游戏记录');
+    this.rebuildVisibleLists();
+    this.showToast('已移除应用记录');
   }
 
   private promptInvalidEntryDialog(entry: GameEntry): void {
@@ -318,51 +430,63 @@ struct Index {
         buttons: [
           {
             value: '重新定位',
-            fontColor: $r('app.color.azahar_accent'),
+            fontColor: this.p().primary,
             action: () => {
               this.handleRelinkEntry(entry);
             },
           },
           {
             value: '移除记录',
-            fontColor: $r('app.color.azahar_danger'),
+            fontColor: this.p().error,
             action: () => {
               this.confirmRemoveEntry(entry);
             },
           },
           {
             value: '取消',
-            fontColor: $r('app.color.azahar_text_secondary'),
+            fontColor: this.p().onSurfaceVariant,
             action: () => {},
           },
         ],
       });
     } catch {
-      this.showToast('无法访问原文件，请点击菜单重新定位');
+      this.showToast('无法访问原文件，请长按卡片重新定位');
     }
   }
 
   private async handleLaunchEntry(entry: GameEntry): Promise<void> {
+    // 1000ms double-click guard matching upstream GameAdapter.kt
+    const now: number = Date.now();
+    if (now - this.lastLaunchClickMs < 900) {
+      return;
+    }
+    this.lastLaunchClickMs = now;
+
+    if (entry.uriInvalid) {
+      this.promptInvalidEntryDialog(entry);
+      return;
+    }
+
     if (entry.isSandbox) {
       this.navigateToEmulation({
         gameId: entry.id,
         uri: entry.uri,
         fileName: entry.fileName,
         title: entry.title,
+        iconCachePath: entry.iconCachePath,
         isSandbox: true,
         uriAuthPersisted: true,
       });
       return;
     }
 
-    // Quick access probe so expired URIs guide the user straight to relink instead of flashing a blank page
     const probe: OpenRomFdResult = await openRomReadOnlyFd(entry.uri, entry.uriAuthPersisted, false);
     if (!probe.ok) {
       if (probe.errorCode === LaunchErrorCodeValue.INVALID_FD ||
         probe.errorCode === LaunchErrorCodeValue.FILE_NOT_FOUND ||
         probe.uriPermissionExpired) {
         this.allEntries = await this.store.markUriInvalid(entry.id, true);
-        this.applyFilterAndSort();
+        this.rebuildVisibleLists();
         this.promptInvalidEntryDialog(entry);
       } else {
         this.showInfoDialog('无法打开文件', probe.errorMessage);
@@ -380,7 +504,7 @@ struct Index {
 
     if (entry.uriInvalid) {
       this.allEntries = await this.store.markUriInvalid(entry.id, false);
-      this.applyFilterAndSort();
+      this.rebuildVisibleLists();
     }
 
     this.navigateToEmulation({
@@ -388,6 +512,7 @@ struct Index {
       uri: entry.uri,
       fileName: entry.fileName,
       title: entry.title,
+      iconCachePath: entry.iconCachePath,
       isSandbox: false,
       uriAuthPersisted: probe.uriAuthPersisted,
     });
@@ -400,6 +525,7 @@ struct Index {
       uri: item.path,
       fileName: item.fileName,
       title: item.title,
+      iconCachePath: '',
       isSandbox: true,
       uriAuthPersisted: true,
     });
@@ -434,36 +560,18 @@ struct Index {
     }
   }
 
-  private getBadgeBgColor(format: string): ResourceColor {
-    const upper: string = format.toUpperCase();
-    if (upper === '3DS') {
-      return $r('app.color.azahar_badge_3ds');
+  private navigateToAbout(): void {
+    try {
+      this.getUIContext().getRouter().pushUrl({
+        url: 'pages/AboutPage',
+      }).catch((err: Object) => {
+        hilog.error(DOMAIN, TAG, 'Router push AboutPage failed: %{public}s', JSON.stringify(err));
+        this.showToast('打开关于页失败');
+      });
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Router exception: %{public}s', JSON.stringify(err));
+      this.showToast('打开关于页失败');
     }
-    if (upper === 'CCI') {
-      return $r('app.color.azahar_badge_cci');
-    }
-    if (upper === 'CXI') {
-      return $r('app.color.azahar_badge_cxi');
-    }
-    return $r('app.color.azahar_badge_3dsx');
-  }
-
-  private getBadgeTextColor(format: string): ResourceColor {
-    const upper: string = format.toUpperCase();
-    if (upper === '3DS') {
-      return $r('app.color.azahar_badge_3ds_text');
-    }
-    if (upper === 'CCI') {
-      return $r('app.color.azahar_badge_cci_text');
-    }
-    if (upper === 'CXI') {
-      return $r('app.color.azahar_badge_cxi_text');
-    }
-    return $r('app.color.azahar_badge_3dsx_text');
-  }
-
-  private hasValidCachedIcon(entry: GameEntry): boolean {
-    return entry.iconCachePath.length > 0 && this.brokenIconIds.indexOf(entry.id) < 0;
   }
 
   private markIconBroken(id: string): void {
@@ -472,145 +580,510 @@ struct Index {
     }
   }
 
-  @Builder
-  private entryMenuBuilder(entry: GameEntry) {
-    Menu() {
-      MenuItem({ content: '重新定位原文件' })
-        .onClick(() => {
-          this.handleRelinkEntry(entry);
-        })
-      MenuItem({ content: '移除记录' })
-        .contentFontColor($r('app.color.azahar_danger'))
-        .onClick(() => {
-          this.confirmRemoveEntry(entry);
-        })
-    }
+  private isIconBroken(id: string): boolean {
+    return this.brokenIconIds.indexOf(id) >= 0;
   }
 
-  @Builder
-  private gameIconBuilder(entry: GameEntry) {
-    if (this.hasValidCachedIcon(entry)) {
-      Image(toDisplayImageUri(entry.iconCachePath))
-        .width(56)
-        .height(56)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-        .backgroundColor($r('app.color.azahar_input_bg'))
-        .accessibilityText(`${entry.title} 图标`)
-        .onError(() => {
-          this.markIconBroken(entry.id);
-        })
-    } else {
-      Column({ space: 2 }) {
-        Text(entry.format)
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.getBadgeTextColor(entry.format))
-          .maxLines(1)
-        Text('ROM')
-          .fontSize(9)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.getBadgeTextColor(entry.format))
-          .opacity(0.75)
+  private openGameProperties(entry: GameEntry): void {
+    this.selectedGame = entry;
+    this.showAboutGameSheet = true;
+  }
+
+  private handleSelectTab(tabIdx: number): void {
+    if (this.activeTab === tabIdx) {
+      // Android MainActivity re-selection conveniences
+      if (tabIdx === TAB_APPLICATIONS) {
+        this.gamesListScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: true });
+      } else if (tabIdx === TAB_OPTIONS) {
+        this.navigateToSettings();
       }
-      .width(56)
-      .height(56)
-      .borderRadius(12)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-      .backgroundColor(this.getBadgeBgColor(entry.format))
+      return;
+    }
+    this.activeTab = tabIdx;
+    if (tabIdx === TAB_OPTIONS) {
+      this.refreshSaveSummary();
+      this.refreshSandboxRoms();
     }
   }
 
+  private handleToggleSearchChip(chipId: string): void {
+    if (this.searchFilterChip === chipId) {
+      this.searchFilterChip = '';
+    } else {
+      this.searchFilterChip = chipId;
+    }
+    this.rebuildVisibleLists();
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 1: Applications (Exact Android GamesFragment)
+  // --------------------------------------------------------------------------
   @Builder
-  private gameRowBuilder(entry: GameEntry) {
-    Row({ space: 12 }) {
-      this.gameIconBuilder(entry)
-
-      Column({ space: 4 }) {
-        Text(entry.title)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .lineHeight(21)
-          .fontColor(entry.uriInvalid
-            ? $r('app.color.azahar_text_secondary')
-            : $r('app.color.azahar_text_primary'))
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-
-        Row({ space: 8 }) {
-          Text(entry.format)
-            .fontSize(10)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.getBadgeTextColor(entry.format))
-            .backgroundColor(this.getBadgeBgColor(entry.format))
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(4)
-
-          Text(formatFileSize(entry.fileSize))
-            .fontSize(12)
-            .fontColor($r('app.color.azahar_text_secondary'))
-
-          Text('·')
-            .fontSize(12)
-            .fontColor($r('app.color.azahar_text_tertiary'))
-
-          Text(formatLastPlayed(entry.lastPlayedAt))
-            .fontSize(12)
-            .fontColor($r('app.color.azahar_text_secondary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+  private applicationsTabBuilder() {
+    Refresh({ refreshing: $$this.isRefreshing }) {
+      if (this.isLoading) {
+        Column({ space: 10 }) {
+          LoadingProgress()
+            .width(34)
+            .height(34)
+            .color(this.p().primary)
+          Text('正在加载应用列表...')
+            .fontSize(14)
+            .fontColor(this.p().onSurfaceVariant)
         }
         .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.homeEntries.length === 0) {
+        // Android fragment_games.xml centered notice + quick import action for HarmonyOS picker
+        Column({ space: 16 }) {
+          Image($r('app.media.no_icon'))
+            .width(68)
+            .height(68)
+            .objectFit(ImageFit.Contain)
+            .opacity(0.65)
 
-        if (entry.uriInvalid) {
-          Text('原文件授权已失效 · 点击重新定位')
-            .fontSize(11)
+          Text('应用列表为空')
+            .fontSize(18)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_warning'))
-            .backgroundColor($r('app.color.azahar_warning_soft'))
-            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-            .borderRadius(6)
+            .fontColor(this.p().onSurface)
+
+          Text('请点击下方按钮或前往底部「选项」页选择本地未加密的 .3ds、.cci、.cxi 或 .3dsx 合法备份文件。ROM 将按原始位置直接读取，不会复制进应用沙箱。')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor(this.p().onSurfaceVariant)
+            .textAlign(TextAlign.Center)
+            .width('82%')
+
+          Row({ space: 12 }) {
+            Button() {
+              Row({ space: 8 }) {
+                if (this.isImporting) {
+                  LoadingProgress()
+                    .width(16)
+                    .height(16)
+                    .color(this.p().onPrimary)
+                } else {
+                  Image($r('app.media.ic_add'))
+                    .width(20)
+                    .height(20)
+                    .fillColor(this.p().onPrimary)
+                }
+                Text(this.isImporting ? '正在导入...' : '添加应用')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().onPrimary)
+              }
+              .padding({ left: 20, right: 22 })
+            }
+            .type(ButtonType.Capsule)
+            .height(42)
+            .backgroundColor(this.p().primary)
+            .enabled(!this.isImporting)
+            .onClick(() => {
+              this.handleImportRom();
+            })
+
+            if (this.sandboxRoms.length > 0) {
+              Button(`沙箱测试 (${this.sandboxRoms.length})`)
+                .type(ButtonType.Capsule)
+                .height(42)
+                .padding({ left: 18, right: 18 })
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().onSecondaryContainer)
+                .backgroundColor(this.p().secondaryContainer)
+                .onClick(() => {
+                  this.showSandboxSheet = true;
+                })
+            }
+          }
+          .margin({ top: 4 })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .padding({ left: 16, right: 16, top: this.topAvoidVp, bottom: 24 })
+      } else {
+        List({ space: 10, scroller: this.gamesListScroller }) {
+          ForEach(this.homeEntries, (entry: GameEntry) => {
+            ListItem() {
+              GameCard({
+                entry: entry,
+                iconBroken: this.isIconBroken(entry.id),
+                onLaunch: (target: GameEntry) => {
+                  this.handleLaunchEntry(target);
+                },
+                onLongPress: (target: GameEntry) => {
+                  this.openGameProperties(target);
+                },
+                onIconError: (id: string) => {
+                  this.markIconBroken(id);
+                },
+              })
+            }
+          }, (entry: GameEntry) =>
+            `${entry.id}_${entry.uri}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 10, right: 10, top: this.topAvoidVp + 12, bottom: 16 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+    }
+    .onRefreshing(() => {
+      this.handleRefreshLibrary();
+    })
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 2: Search (Exact Android SearchFragment)
+  // --------------------------------------------------------------------------
+  @Builder
+  private searchFilterChipBuilder(chipId: string, label: string) {
+    Button(label)
+      .type(ButtonType.Capsule)
+      .height(34)
+      .padding({ left: 16, right: 16 })
+      .fontSize(13)
+      .fontWeight(this.searchFilterChip === chipId ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.searchFilterChip === chipId
+        ? this.p().onSecondaryContainer
+        : this.p().onSurfaceVariant)
+      .backgroundColor(this.searchFilterChip === chipId
+        ? this.p().secondaryContainer
+        : this.p().surface)
+      .border({
+        width: this.searchFilterChip === chipId ? 0 : 1,
+        color: this.p().outlineVariant,
+      })
+      .onClick(() => {
+        this.handleToggleSearchChip(chipId);
+      })
+  }
+
+  @Builder
+  private searchTabBuilder() {
+    Column() {
+      // 56vp full-pill filled Material 3 search card (fragment_search.xml frame_search)
+      Row({ space: 14 }) {
+        Image($r('app.media.ic_search'))
+          .width(24)
+          .height(24)
+          .fillColor(this.p().onSurfaceVariant)
+
+        TextInput({ text: this.searchQuery, placeholder: '搜索应用' })
+          .layoutWeight(1)
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .fontSize(16)
+          .fontColor(this.p().onSurface)
+          .placeholderColor(this.p().onSurfaceVariant)
+          .padding({ left: 0, right: 0 })
+          .onChange((val: string) => {
+            this.searchQuery = val;
+            this.rebuildVisibleLists();
+          })
+
+        if (this.searchQuery.length > 0) {
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.ic_clear'))
+              .width(20)
+              .height(20)
+              .fillColor(this.p().onSurfaceVariant)
+          }
+          .width(34)
+          .height(34)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('清空搜索')
+          .onClick(() => {
+            this.searchQuery = '';
+            this.rebuildVisibleLists();
+          })
         }
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .height(54)
+      .padding({ left: 20, right: 12 })
+      .borderRadius(27)
+      .backgroundColor(this.p().surfaceVariant)
+      .margin({ top: this.topAvoidVp + 12 })
+      .alignItems(VerticalAlign.Center)
 
-      Button({ type: ButtonType.Circle }) {
-        Text('⋮')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.azahar_text_secondary'))
+      // Horizontal filter chips row (fragment_search.xml chip_group)
+      Scroll() {
+        Row({ space: 10 }) {
+          this.searchFilterChipBuilder('recent', '最近游玩')
+          this.searchFilterChipBuilder('added', '最近添加')
+          this.searchFilterChipBuilder('name', '按名称 A-Z')
+        }
+        .padding({ top: 10, bottom: 10 })
       }
-      .width(36)
-      .height(36)
-      .backgroundColor(Color.Transparent)
-      .accessibilityText(`${entry.title} 更多操作`)
-      .bindMenu(this.entryMenuBuilder(entry))
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+
+      // MaterialDivider
+      Divider()
+        .color(this.p().outlineVariant)
+        .strokeWidth(1)
+        .width('100%')
+
+      // Search results or centered Android magnifying glass empty view
+      if (this.searchResults.length === 0) {
+        Column({ space: 10 }) {
+          Image($r('app.media.ic_search'))
+            .width(72)
+            .height(72)
+            .fillColor(this.p().onSurfaceVariant)
+            .opacity(0.6)
+
+          Text(this.searchQuery.trim().length > 0 || this.searchFilterChip.length > 0
+            ? '未找到匹配的应用'
+            : '搜索和筛选应用')
+            .fontSize(20)
+            .fontWeight(FontWeight.Normal)
+            .fontColor(this.p().onSurface)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .padding({ bottom: 32 })
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.searchResults, (entry: GameEntry) => {
+            ListItem() {
+              GameCard({
+                entry: entry,
+                iconBroken: this.isIconBroken(entry.id),
+                onLaunch: (target: GameEntry) => {
+                  this.handleLaunchEntry(target);
+                },
+                onLongPress: (target: GameEntry) => {
+                  this.openGameProperties(target);
+                },
+                onIconError: (id: string) => {
+                  this.markIconBroken(id);
+                },
+              })
+            }
+          }, (entry: GameEntry) =>
+            `search_${entry.id}_${entry.regions}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}`)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ top: 10, bottom: 16 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
     }
     .width('100%')
-    .padding({ left: 12, right: 8, top: 12, bottom: 12 })
-    .borderRadius(16)
-    .backgroundColor($r('app.color.azahar_card_bg'))
-    .stateStyles({
-      pressed: {
-        .backgroundColor($r('app.color.azahar_card_pressed'))
-      },
-      normal: {
-        .backgroundColor($r('app.color.azahar_card_bg'))
+    .layoutWeight(1)
+    .padding({ left: 16, right: 16 })
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 3: Options (Exact Android HomeSettingsFragment)
+  // --------------------------------------------------------------------------
+  @Builder
+  private optionsTabBuilder() {
+    Column() {
+      HomeOptionsView({
+        gameCount: this.allEntries.length,
+        sandboxCount: this.sandboxRoms.length,
+        saveSummaryText: this.saveSummaryText,
+        isImporting: this.isImporting,
+        topAvoidVp: this.topAvoidVp,
+        onOpenSettings: () => {
+          this.navigateToSettings();
+        },
+        onImportRoms: () => {
+          this.handleImportRom();
+        },
+        onOpenSaveData: () => {
+          this.navigateToSettings();
+        },
+        onOpenSandbox: () => {
+          this.showSandboxSheet = true;
+        },
+        onOpenThemePicker: () => {
+          this.showThemeSheet = true;
+        },
+        onOpenAbout: () => {
+          this.navigateToAbout();
+        },
+      })
+    }
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  // --------------------------------------------------------------------------
+  // Bottom Navigation Bar (Exact Material 3 NavigationBarView, labelVisibilityMode="selected")
+  // --------------------------------------------------------------------------
+  @Builder
+  private navTabItemBuilder(
+    tabIndex: number,
+    label: string,
+    selectedIcon: Resource,
+    unselectedIcon: Resource
+  ) {
+    Column({ space: 4 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Image(this.activeTab === tabIndex ? selectedIcon : unselectedIcon)
+          .width(24)
+          .height(24)
+          .fillColor(this.activeTab === tabIndex
+            ? this.p().onSecondaryContainer
+            : this.p().onSurfaceVariant)
       }
-    })
-    .bindContextMenu(this.entryMenuBuilder(entry), ResponseType.LongPress)
+      .width(64)
+      .height(32)
+      .borderRadius(16)
+      .backgroundColor(this.activeTab === tabIndex
+        ? this.p().secondaryContainer
+        : Color.Transparent)
+
+      if (this.activeTab === tabIndex) {
+        Text(label)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.p().onSurface)
+          .maxLines(1)
+      }
+    }
+    .layoutWeight(1)
+    .height(64)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .accessibilityText(label)
     .onClick(() => {
-      if (entry.uriInvalid) {
-        this.promptInvalidEntryDialog(entry);
-      } else {
-        this.handleLaunchEntry(entry);
-      }
+      this.handleSelectTab(tabIndex);
     })
+  }
+
+  @Builder
+  private bottomNavigationBarBuilder() {
+    Column() {
+      Row() {
+        this.navTabItemBuilder(
+          TAB_APPLICATIONS,
+          '应用',
+          $r('app.media.ic_controller'),
+          $r('app.media.ic_controller_outline')
+        )
+        this.navTabItemBuilder(
+          TAB_SEARCH,
+          '搜索',
+          $r('app.media.ic_search'),
+          $r('app.media.ic_search')
+        )
+        this.navTabItemBuilder(
+          TAB_OPTIONS,
+          '选项',
+          $r('app.media.ic_more'),
+          $r('app.media.ic_more')
+        )
+      }
+      .width('100%')
+      .padding({ top: 8, bottom: 4 })
+    }
+    .width('100%')
+    .padding({ bottom: Math.max(8, this.bottomAvoidVp) })
+    .backgroundColor(this.p().surfaceContainer)
+  }
+
+  // --------------------------------------------------------------------------
+  // Sheets: Game About Sheet, Theme Picker Sheet, Sandbox Test ROMs Sheet
+  // --------------------------------------------------------------------------
+  @Builder
+  private aboutGameSheetBuilder() {
+    if (this.selectedGame !== null) {
+      GameAboutSheet({
+        entry: this.selectedGame,
+        iconBroken: this.isIconBroken(this.selectedGame.id),
+        onPlay: (target: GameEntry) => {
+          this.showAboutGameSheet = false;
+          this.handleLaunchEntry(target);
+        },
+        onRelink: (target: GameEntry) => {
+          this.handleRelinkEntry(target);
+        },
+        onOpenSettings: () => {
+          this.showAboutGameSheet = false;
+          this.navigateToSettings();
+        },
+        onRemove: (target: GameEntry) => {
+          this.confirmRemoveEntry(target);
+        },
+      })
+    }
+  }
+
+  @Builder
+  private themePickerSheetBuilder() {
+    Column({ space: 12 }) {
+      Text('选择主题配色')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.p().onSurface)
+        .width('100%')
+
+      Text('复刻 Android 原版 Material 3 主题色板，浅色与深色模式自动跟随系统切换。')
+        .fontSize(13)
+        .fontColor(this.p().onSurfaceVariant)
+        .width('100%')
+
+      List({ space: 6 }) {
+        ForEach(THEME_OPTIONS, (opt: ThemeOptionMeta) => {
+          ListItem() {
+            Row({ space: 14 }) {
+              Stack()
+                .width(26)
+                .height(26)
+                .borderRadius(13)
+                .backgroundColor(opt.swatchHex)
+                .border({ width: 1.5, color: this.p().outlineVariant })
+
+              Text(opt.label)
+                .fontSize(15)
+                .fontWeight(this.themeId === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.p().onSurface)
+                .layoutWeight(1)
+
+              if (this.themeId === opt.id) {
+                Text('✓')
+                  .fontSize(17)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.p().primary)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(12)
+            .backgroundColor(this.themeId === opt.id
+              ? this.p().secondaryContainer
+              : Color.Transparent)
+            .onClick(() => {
+              this.themeStore.setThemeId(opt.id as ThemeColorId).catch(() => {});
+              this.showThemeSheet = false;
+            })
+          }
+        }, (opt: ThemeOptionMeta) => opt.id)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 16, bottom: 24 })
+    .backgroundColor(this.p().surface)
   }
 
   @Builder
@@ -619,54 +1092,52 @@ struct Index {
       Text('沙箱测试文件')
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.azahar_text_primary'))
+        .fontColor(this.p().onSurface)
         .width('100%')
 
       Text('仅用于开发验证内置或已推送至应用沙箱 roms 目录的测试程序。')
         .fontSize(12)
-        .fontColor($r('app.color.azahar_text_secondary'))
+        .fontColor(this.p().onSurfaceVariant)
         .width('100%')
 
       List({ space: 8 }) {
         ForEach(this.sandboxRoms, (item: SandboxRomItem) => {
           ListItem() {
             Row({ space: 12 }) {
-              Text(item.format)
-                .fontSize(11)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.getBadgeTextColor(item.format))
-                .backgroundColor(this.getBadgeBgColor(item.format))
+              Image($r('app.media.no_icon'))
                 .width(44)
                 .height(44)
-                .borderRadius(10)
-                .textAlign(TextAlign.Center)
+                .borderRadius(8)
+                .objectFit(ImageFit.Contain)
+                .padding(4)
+                .backgroundColor(this.p().surfaceVariant)
 
               Column({ space: 2 }) {
                 Text(item.title)
                   .fontSize(15)
                   .fontWeight(FontWeight.Medium)
                   .lineHeight(20)
-                  .fontColor($r('app.color.azahar_text_primary'))
-                  .maxLines(2)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(`${item.fileName} · ${formatFileSize(item.fileSize)}`)
-                  .fontSize(12)
-                  .fontColor($r('app.color.azahar_text_secondary'))
+                  .fontColor(this.p().onSurface)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(`${item.format} · ${formatFileSize(item.fileSize)}`)
+                  .fontSize(12)
+                  .fontColor(this.p().onSurfaceVariant)
+                  .maxLines(1)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
               Text('运行')
                 .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_accent'))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.p().primary)
             }
             .width('100%')
-            .padding(12)
-            .borderRadius(14)
-            .backgroundColor($r('app.color.azahar_card_bg'))
+            .padding(10)
+            .borderRadius(10)
+            .backgroundColor(this.p().surface)
+            .border({ width: 1, color: this.p().outlineVariant })
             .onClick(() => {
               this.handleLaunchSandboxItem(item);
             })
@@ -678,244 +1149,49 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 20, bottom: 24 })
-    .backgroundColor($r('app.color.azahar_page_bg'))
-  }
-
-  @Builder
-  private emptyStateBuilder() {
-    Column({ space: 14 }) {
-      Column() {
-        Text('3DS')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.azahar_accent'))
-      }
-      .width(68)
-      .height(68)
-      .borderRadius(20)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-      .backgroundColor($r('app.color.azahar_accent_soft'))
-
-      Text(this.searchQuery.trim().length > 0 ? '未找到匹配的游戏' : '游戏库为空')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.azahar_text_primary'))
-
-      Text(this.searchQuery.trim().length > 0
-        ? '请尝试其他关键词或清空搜索框。'
-        : '点击「导入 ROM」选择本地未加密的 .3ds、.cci、.cxi 或 .3dsx 合法备份文件。ROM 将按原始位置直接读取，不会复制进应用沙箱。')
-        .fontSize(13)
-        .lineHeight(20)
-        .fontColor($r('app.color.azahar_text_secondary'))
-        .textAlign(TextAlign.Center)
-        .width('86%')
-
-      if (this.searchQuery.trim().length === 0) {
-        Row({ space: 12 }) {
-          Button('导入 ROM')
-            .type(ButtonType.Capsule)
-            .height(42)
-            .padding({ left: 24, right: 24 })
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
-            .backgroundColor($r('app.color.azahar_accent'))
-            .enabled(!this.isImporting)
-            .onClick(() => {
-              this.handleImportRom();
-            })
-
-          if (this.sandboxRoms.length > 0) {
-            Button(`沙箱测试 (${this.sandboxRoms.length})`)
-              .type(ButtonType.Capsule)
-              .height(42)
-              .padding({ left: 18, right: 18 })
-              .fontSize(14)
-              .fontColor($r('app.color.azahar_text_primary'))
-              .backgroundColor($r('app.color.azahar_card_bg'))
-              .onClick(() => {
-                this.showSandboxSheet = true;
-              })
-          }
-        }
-        .margin({ top: 4 })
-      }
-    }
-    .width('100%')
-    .layoutWeight(1)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-    .padding({ left: 16, right: 16, bottom: 40 })
+    .padding({ left: 16, right: 16, top: 16, bottom: 24 })
+    .backgroundColor(this.p().surface)
   }
 
   build() {
-    Column({ space: 12 }) {
-      // Top Title & Primary Action Bar
-      Row({ space: 12 }) {
-        Column({ space: 2 }) {
-          Text('素荣')
-            .fontSize(26)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.azahar_text_primary'))
-          Text(`本地游戏库 · ${this.allEntries.length} 款 · 离线单机`)
-            .fontSize(12)
-            .fontColor($r('app.color.azahar_text_secondary'))
+    Column() {
+      Column() {
+        if (this.activeTab === TAB_APPLICATIONS) {
+          this.applicationsTabBuilder()
+        } else if (this.activeTab === TAB_SEARCH) {
+          this.searchTabBuilder()
+        } else {
+          this.optionsTabBuilder()
         }
-        .alignItems(HorizontalAlign.Start)
-
-        Blank()
-
-        Button() {
-          Row({ space: 6 }) {
-            if (this.isImporting) {
-              LoadingProgress()
-                .width(16)
-                .height(16)
-                .color(Color.White)
-            }
-            Text(this.isImporting ? '导入中' : '导入 ROM')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Color.White)
-          }
-          .padding({ left: 16, right: 16 })
-        }
-        .type(ButtonType.Capsule)
-        .height(38)
-        .backgroundColor($r('app.color.azahar_accent'))
-        .enabled(!this.isImporting)
-        .onClick(() => {
-          this.handleImportRom();
-        })
-
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.gearshape'))
-            .fontSize(20)
-            .fontColor([$r('app.color.azahar_text_primary')])
-        }
-        .width(38)
-        .height(38)
-        .backgroundColor($r('app.color.azahar_card_bg'))
-        .accessibilityText('打开设置')
-        .onClick(() => {
-          this.navigateToSettings();
-        })
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .layoutWeight(1)
+      .bindSheet($$this.showThemeSheet, this.themePickerSheetBuilder(), {
+        height: SheetSize.MEDIUM,
+        showClose: false,
+        dragBar: true,
+        backgroundColor: this.p().surface,
+      })
 
-      // Search & Sort Controls
-      Column({ space: 8 }) {
-        Search({ value: this.searchQuery, placeholder: '搜索游戏名称、文件名或格式' })
-          .width('100%')
-          .height(40)
-          .backgroundColor($r('app.color.azahar_input_bg'))
-          .placeholderColor($r('app.color.azahar_text_secondary'))
-          .fontColor($r('app.color.azahar_text_primary'))
-          .searchIcon({ color: $r('app.color.azahar_text_secondary') })
-          .onChange((value: string) => {
-            this.searchQuery = value;
-            this.applyFilterAndSort();
-          })
-
-        Row({ space: 8 }) {
-          Button('最近游玩')
-            .type(ButtonType.Capsule)
-            .height(30)
-            .fontSize(12)
-            .fontWeight(this.sortMode === 'recent' ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.sortMode === 'recent'
-              ? $r('app.color.azahar_accent')
-              : $r('app.color.azahar_text_secondary'))
-            .backgroundColor(this.sortMode === 'recent'
-              ? $r('app.color.azahar_accent_soft')
-              : $r('app.color.azahar_card_bg'))
-            .onClick(() => {
-              this.handleSortChange('recent');
-            })
-
-          Button('按名称')
-            .type(ButtonType.Capsule)
-            .height(30)
-            .fontSize(12)
-            .fontWeight(this.sortMode === 'name' ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.sortMode === 'name'
-              ? $r('app.color.azahar_accent')
-              : $r('app.color.azahar_text_secondary'))
-            .backgroundColor(this.sortMode === 'name'
-              ? $r('app.color.azahar_accent_soft')
-              : $r('app.color.azahar_card_bg'))
-            .onClick(() => {
-              this.handleSortChange('name');
-            })
-
-          Blank()
-
-          if (this.sandboxRoms.length > 0 && this.allEntries.length > 0) {
-            Button(`沙箱测试 (${this.sandboxRoms.length})`)
-              .type(ButtonType.Capsule)
-              .height(30)
-              .fontSize(12)
-              .fontColor($r('app.color.azahar_text_secondary'))
-              .backgroundColor($r('app.color.azahar_card_bg'))
-              .onClick(() => {
-                this.showSandboxSheet = true;
-              })
-          }
-        }
-        .width('100%')
+      Column() {
+        this.bottomNavigationBarBuilder()
       }
       .width('100%')
-
-      // Content Area
-      if (this.isLoading) {
-        Column({ space: 8 }) {
-          LoadingProgress()
-            .width(32)
-            .height(32)
-            .color($r('app.color.azahar_accent'))
-          Text('正在加载游戏库...')
-            .fontSize(13)
-            .fontColor($r('app.color.azahar_text_secondary'))
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-      } else if (this.displayEntries.length === 0) {
-        this.emptyStateBuilder()
-      } else {
-        List({ space: 10 }) {
-          ForEach(this.displayEntries, (entry: GameEntry) => {
-            ListItem() {
-              this.gameRowBuilder(entry)
-            }
-          }, (entry: GameEntry) =>
-            `${entry.id}_${entry.uri}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .contentEndOffset(16)
-      }
+      .bindSheet($$this.showSandboxSheet, this.sandboxSheetBuilder(), {
+        height: SheetSize.MEDIUM,
+        showClose: true,
+        dragBar: true,
+        backgroundColor: this.p().surface,
+      })
     }
     .width('100%')
     .height('100%')
-    .padding({
-      left: 16,
-      right: 16,
-      top: 12 + this.topAvoidVp,
-      bottom: Math.max(8, this.bottomAvoidVp),
-    })
-    .backgroundColor($r('app.color.azahar_page_bg'))
-    .bindSheet($$this.showSandboxSheet, this.sandboxSheetBuilder(), {
-      height: SheetSize.MEDIUM,
-      showClose: true,
+    .backgroundColor(this.p().surface)
+    .bindSheet($$this.showAboutGameSheet, this.aboutGameSheetBuilder(), {
+      height: SheetSize.FIT_CONTENT,
+      showClose: false,
       dragBar: true,
-      backgroundColor: $r('app.color.azahar_page_bg'),
+      backgroundColor: this.p().surface,
     })
   }
 }

@@ -367,6 +367,7 @@ export async function inspectAndBuildGameEntry(
     fileName: fileName,
     title: resolvedTitle,
     publisher: meta.publisher.trim(),
+    regions: meta.regions.trim(),
     format: normalizeFormatBadge(meta.format, fileName),
     productCode: meta.productCode.trim(),
     programId: meta.programId.trim(),
@@ -512,6 +513,46 @@ export async function openRomReadOnlyFd(
       uriPermissionExpired: !isSandbox,
     };
   }
+}
+
+export async function backfillMissingRegions(entries: GameEntry[]): Promise<GameEntry[]> {
+  const store: GameLibraryStore = GameLibraryStore.getInstance();
+  let updatedAny: boolean = false;
+  for (let i: number = 0; i < entries.length; i++) {
+    const item: GameEntry = entries[i];
+    if (item.uriInvalid || item.isSandbox) {
+      continue;
+    }
+    if (item.regions.length > 0 && item.publisher.length > 0) {
+      continue;
+    }
+    const opened: OpenRomFdResult = await openRomReadOnlyFd(item.uri, item.uriAuthPersisted, false);
+    if (!opened.ok || opened.file === null) {
+      continue;
+    }
+    try {
+      const meta: RomMetadata = azaharNapi.parseRomMetadata(opened.fd, item.fileName);
+      if (meta.ok) {
+        const reg: string = meta.regions.trim();
+        const pub: string = meta.publisher.trim();
+        const prod: string = meta.productCode.trim();
+        const prog: string = meta.programId.trim();
+        if (reg.length > 0 || pub.length > 0) {
+          await store.updateMetadataFields(item.id, pub, reg, prod, prog);
+          updatedAny = true;
+        }
+      }
+    } catch {
+      // Ignore single-entry metadata backfill error
+    } finally {
+      try {
+        fs.closeSync(opened.file);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+  return updatedAny ? store.getEntriesSnapshot() : entries;
 }
 
 export function listSandboxTestRoms(): SandboxRomItem[] {

@@ -109,6 +109,42 @@ export function stripFileExtension(fileName: string): string {
   return fileName.substring(0, dotIdx);
 }
 
+export function formatRegionsDisplay(rawRegions: string): string {
+  const trimmed: string = rawRegions.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const tokens: string[] = trimmed.split(/\s*[\/|,]\s*/);
+  const translated: string[] = [];
+  for (let i: number = 0; i < tokens.length; i++) {
+    const tok: string = tokens[i].trim();
+    if (tok.length === 0) {
+      continue;
+    }
+    const lower: string = tok.toLowerCase();
+    if (lower === 'japan') {
+      translated.push('日本');
+    } else if (lower === 'north america') {
+      translated.push('北美');
+    } else if (lower === 'europe') {
+      translated.push('欧洲');
+    } else if (lower === 'australia') {
+      translated.push('澳大利亚');
+    } else if (lower === 'china') {
+      translated.push('中国大陆');
+    } else if (lower === 'korea') {
+      translated.push('韩国');
+    } else if (lower === 'taiwan') {
+      translated.push('中国台湾');
+    } else if (lower === 'region free') {
+      translated.push('不限区域');
+    } else {
+      translated.push(tok);
+    }
+  }
+  return translated.join('、');
+}
+
 /**
  * Deterministic 32-bit FNV-1a hash formatted as fixed 8-char hex string.
  * Safe for use as Preferences entry IDs and PNG icon cache file names.
