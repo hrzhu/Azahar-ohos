@@ -1442,9 +1442,6 @@ struct EmulationPage {
           leftAvoidVp: this.leftAvoidVp,
           rightAvoidVp: this.rightAvoidVp,
           interactive: !this.menuVisible,
-          onSwapScreen: () => {
-            this.handleSwapScreenToggle();
-          },
         })
       }
 
