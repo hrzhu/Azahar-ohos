@@ -14,6 +14,17 @@ import {
 } from '../store/ControlPreferencesStore';
 import { GameEntry, GameLibraryStore } from '../store/GameLibraryStore';
 import {
+  APP_STORAGE_IS_DARK,
+  APP_STORAGE_THEME_ID,
+  getM3Palette,
+  getThemeLabel,
+  M3Palette,
+  THEME_OPTIONS,
+  ThemeColorId,
+  ThemeOptionMeta,
+  ThemeStore
+} from '../store/ThemeStore';
+import {
   GraphicsBackendValue,
   ResolutionFactorValue,
   ScreenLayoutModeValue,
@@ -32,6 +43,14 @@ import {
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharSettingsUI';
+
+type SettingsDialogType = '' | 'backend' | 'resolution' | 'layout' | 'theme';
+
+interface RadioOption {
+  key: string;
+  label: string;
+  swatchHex?: string;
+}
 
 @Entry
 @Component
@@ -58,15 +77,24 @@ struct SettingsPage {
   @State isExporting: boolean = false;
   @State isClearingLibrary: boolean = false;
   @State libraryEntryCount: number = 0;
-  @State appVersionLabel: string = '1.0.0';
+  @State appVersionLabel: string = 'v1.0.0';
+  @State activeDialog: SettingsDialogType = '';
 
   @State topAvoidVp: number = 0;
   @State bottomAvoidVp: number = 0;
+
+  @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
+  @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   private mainWindow: window.Window | null = null;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
   private readonly controlStore: ControlPreferencesStore = ControlPreferencesStore.getInstance();
   private readonly libraryStore: GameLibraryStore = GameLibraryStore.getInstance();
+  private readonly themeStore: ThemeStore = ThemeStore.getInstance();
+
+  private p(): M3Palette {
+    return getM3Palette(this.themeId, this.isDark);
+  }
 
   aboutToAppear(): void {
     this.setupAvoidArea();
@@ -88,6 +116,14 @@ struct SettingsPage {
       }
       this.avoidAreaHandler = null;
     }
+  }
+
+  onBackPress(): boolean {
+    if (this.activeDialog.length > 0) {
+      this.activeDialog = '';
+      return true;
+    }
+    return false;
   }
 
   private getAbilityContext(): common.UIAbilityContext | null {
@@ -160,6 +196,7 @@ struct SettingsPage {
       await Promise.all([
         this.controlStore.init(ctx),
         this.libraryStore.init(ctx),
+        this.themeStore.init(ctx),
       ]);
     }
     this.syncFromStores();
@@ -207,6 +244,7 @@ struct SettingsPage {
         alignment: DialogAlignment.Center,
         confirm: {
           value: '知道了',
+          fontColor: this.p().primary,
           action: () => {},
         },
       });
@@ -237,7 +275,31 @@ struct SettingsPage {
     }
   }
 
+  private getBackendDisplayValue(): string {
+    return this.graphicsBackend === GraphicsBackendValue.GLES ? 'OpenGL ES 3.2' : 'Vulkan（默认）';
+  }
+
+  private getResolutionDisplayValue(): string {
+    return this.resolutionFactor === ResolutionFactorValue.HD_2X
+      ? '2 倍（800×480）'
+      : '原生 1x（400×240，推荐）';
+  }
+
+  private getLayoutDisplayValue(): string {
+    switch (this.defaultLayoutMode) {
+      case ScreenLayoutModeValue.PORTRAIT_STACKED:
+        return '竖屏上下排列';
+      case ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE:
+        return '横屏左右并排';
+      case ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN:
+        return '横屏单屏聚焦';
+      default:
+        return '自动（随屏幕方向自适应）';
+    }
+  }
+
   private async handleSelectBackend(backend: number): Promise<void> {
+    this.activeDialog = '';
     if (this.graphicsBackend === backend) {
       return;
     }
@@ -254,6 +316,7 @@ struct SettingsPage {
   }
 
   private async handleSelectResolution(factor: number): Promise<void> {
+    this.activeDialog = '';
     if (this.resolutionFactor === factor) {
       return;
     }
@@ -265,7 +328,7 @@ struct SettingsPage {
     }
     await this.controlStore.setResolutionFactor(factor);
     this.showToast(factor === ResolutionFactorValue.HD_2X
-      ? '已设为 2x 高清（下次启动生效）'
+      ? '已设为 2 倍（800×480，下次启动生效）'
       : '已设为 1x 原生（下次启动生效）');
   }
 
@@ -320,6 +383,7 @@ struct SettingsPage {
   }
 
   private async handleSelectDefaultLayout(mode: number): Promise<void> {
+    this.activeDialog = '';
     if (this.defaultLayoutMode === mode) {
       return;
     }
@@ -388,23 +452,23 @@ struct SettingsPage {
       return;
     }
     if (this.libraryEntryCount === 0) {
-      this.showToast('本地游戏库索引已为空');
+      this.showToast('本地应用库索引已为空');
       return;
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: '清空本地游戏库索引',
-        message: `将移除全部 ${this.libraryEntryCount} 条游戏记录、释放已保存的 URI 访问授权并清理图标缓存。\n\n此操作不会删除您设备磁盘上的原 ROM 文件，也不会删除游戏存档。`,
+        title: '清空本地应用库索引',
+        message: `将移除全部 ${this.libraryEntryCount} 条应用记录、释放已保存的 URI 访问授权并清理图标缓存。\n\n此操作不会删除您设备磁盘上的原 ROM 文件，也不会删除游戏存档。`,
         autoCancel: true,
         alignment: DialogAlignment.Center,
         primaryButton: {
           value: '取消',
-          fontColor: $r('app.color.azahar_text_secondary'),
+          fontColor: this.p().onSurfaceVariant,
           action: () => {},
         },
         secondaryButton: {
           value: '确认清空',
-          fontColor: $r('app.color.azahar_danger'),
+          fontColor: this.p().error,
           action: () => {
             this.executeClearLibraryIndex();
           },
@@ -430,96 +494,252 @@ struct SettingsPage {
       }
       clearIconCacheDirectory(this.getCacheDir());
       this.libraryEntryCount = 0;
-      this.showToast('已清空本地游戏库索引');
+      this.showToast('已清空本地应用库索引');
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'executeClearLibraryIndex failed: %{public}s', JSON.stringify(err));
-      this.showToast('清空游戏库索引失败');
+      this.showToast('清空应用库索引失败');
     } finally {
       this.isClearingLibrary = false;
     }
   }
 
+  private getDialogTitle(): string {
+    if (this.activeDialog === 'backend') {
+      return '图形 API';
+    }
+    if (this.activeDialog === 'resolution') {
+      return '内部分辨率';
+    }
+    if (this.activeDialog === 'layout') {
+      return '默认屏幕布局';
+    }
+    if (this.activeDialog === 'theme') {
+      return '主题配色';
+    }
+    return '';
+  }
+
+  private getDialogOptions(): RadioOption[] {
+    if (this.activeDialog === 'backend') {
+      return [
+        { key: String(GraphicsBackendValue.VULKAN), label: 'Vulkan（默认）' },
+        { key: String(GraphicsBackendValue.GLES), label: 'OpenGL ES 3.2' },
+      ];
+    }
+    if (this.activeDialog === 'resolution') {
+      return [
+        { key: String(ResolutionFactorValue.NATIVE_1X), label: '原生 1x（400×240，推荐）' },
+        { key: String(ResolutionFactorValue.HD_2X), label: '2 倍高清（800×480）' },
+      ];
+    }
+    if (this.activeDialog === 'layout') {
+      return [
+        { key: String(ScreenLayoutModeValue.AUTO), label: '自动（随屏幕方向自适应）' },
+        { key: String(ScreenLayoutModeValue.PORTRAIT_STACKED), label: '竖屏上下排列' },
+        { key: String(ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE), label: '横屏左右并排' },
+        { key: String(ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN), label: '横屏单屏聚焦' },
+      ];
+    }
+    if (this.activeDialog === 'theme') {
+      const out: RadioOption[] = [];
+      for (let i: number = 0; i < THEME_OPTIONS.length; i++) {
+        const opt: ThemeOptionMeta = THEME_OPTIONS[i];
+        out.push({ key: opt.id, label: opt.label, swatchHex: opt.swatchHex });
+      }
+      return out;
+    }
+    return [];
+  }
+
+  private getDialogSelectedKey(): string {
+    if (this.activeDialog === 'backend') {
+      return String(this.graphicsBackend);
+    }
+    if (this.activeDialog === 'resolution') {
+      return String(this.resolutionFactor);
+    }
+    if (this.activeDialog === 'layout') {
+      return String(this.defaultLayoutMode);
+    }
+    if (this.activeDialog === 'theme') {
+      return this.themeId;
+    }
+    return '';
+  }
+
+  private handleDialogSelect(key: string): void {
+    if (this.activeDialog === 'backend') {
+      this.handleSelectBackend(Number(key));
+      return;
+    }
+    if (this.activeDialog === 'resolution') {
+      this.handleSelectResolution(Number(key));
+      return;
+    }
+    if (this.activeDialog === 'layout') {
+      this.handleSelectDefaultLayout(Number(key));
+      return;
+    }
+    if (this.activeDialog === 'theme') {
+      this.themeStore.setThemeId(key as ThemeColorId).catch(() => {});
+      this.activeDialog = '';
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Material 3 Flat Preference Builders (list_item_settings_header / setting / switch)
+  // --------------------------------------------------------------------------
   @Builder
   private sectionHeaderBuilder(title: string, subtitle?: string) {
-    Row() {
+    Column({ space: 2 }) {
       Text(title)
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.azahar_text_secondary'))
-      Blank()
+        .fontSize(14)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.p().primary)
+        .width('100%')
+
       if (subtitle !== undefined && subtitle.length > 0) {
         Text(subtitle)
           .fontSize(12)
-          .fontColor($r('app.color.azahar_text_tertiary'))
+          .fontColor(this.p().onSurfaceVariant)
+          .width('100%')
       }
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 6, bottom: 4 })
+    .padding({ left: 16, right: 16, top: 18, bottom: 6 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  private toggleRowBuilder(
+  private valueRowBuilder(
     title: string,
-    subtitle: string,
+    description: string,
+    valueText: string,
+    onTap: () => void,
+    isDanger: boolean = false,
+    busy: boolean = false
+  ) {
+    Row({ space: 12 }) {
+      Column({ space: 4 }) {
+        Text(title)
+          .fontSize(16)
+          .fontWeight(FontWeight.Normal)
+          .lineHeight(22)
+          .fontColor(isDanger ? this.p().error : this.p().onSurface)
+          .width('100%')
+
+        if (description.length > 0) {
+          Text(description)
+            .fontSize(13)
+            .lineHeight(18)
+            .fontColor(this.p().onSurfaceVariant)
+            .width('100%')
+        }
+
+        if (valueText.length > 0) {
+          Text(valueText)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(isDanger ? this.p().error : this.p().onSurface)
+            .margin({ top: 2 })
+            .width('100%')
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (busy) {
+        LoadingProgress()
+          .width(20)
+          .height(20)
+          .color(this.p().primary)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 72 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .backgroundColor(this.p().surface)
+    .stateStyles({
+      pressed: {
+        .backgroundColor(this.p().surfacePressed)
+      },
+      normal: {
+        .backgroundColor(this.p().surface)
+      }
+    })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      if (!busy) {
+        onTap();
+      }
+    })
+  }
+
+  @Builder
+  private switchRowBuilder(
+    title: string,
+    description: string,
     isOn: boolean,
     onChange: (checked: boolean) => void
   ) {
-    Row({ space: 12 }) {
-      Column({ space: 3 }) {
+    Row({ space: 16 }) {
+      Column({ space: 4 }) {
         Text(title)
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.azahar_text_primary'))
-        if (subtitle.length > 0) {
-          Text(subtitle)
-            .fontSize(12)
-            .lineHeight(17)
-            .fontColor($r('app.color.azahar_text_secondary'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Normal)
+          .lineHeight(22)
+          .fontColor(this.p().onSurface)
+          .width('100%')
+
+        if (description.length > 0) {
+          Text(description)
+            .fontSize(13)
+            .lineHeight(18)
+            .fontColor(this.p().onSurfaceVariant)
+            .width('100%')
         }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor($r('app.color.azahar_accent'))
+        .selectedColor(this.p().primary)
         .onChange((checked: boolean) => {
           onChange(checked);
         })
     }
     .width('100%')
-    .padding({ top: 10, bottom: 10 })
+    .constraintSize({ minHeight: 72 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .backgroundColor(this.p().surface)
+    .stateStyles({
+      pressed: {
+        .backgroundColor(this.p().surfacePressed)
+      },
+      normal: {
+        .backgroundColor(this.p().surface)
+      }
+    })
     .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  private optionChipBuilder(label: string, selected: boolean, onClick: () => void) {
-    Button(label)
-      .type(ButtonType.Capsule)
-      .height(34)
-      .fontSize(13)
-      .fontWeight(selected ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(selected ? Color.White : $r('app.color.azahar_text_primary'))
-      .backgroundColor(selected ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
-      .layoutWeight(1)
-      .onClick(() => {
-        onClick();
-      })
+    .onClick(() => {
+      onChange(!isOn);
+    })
   }
 
   @Builder
   private saveDirRowBuilder(stat: SaveDirStat) {
-    Row({ space: 10 }) {
+    Row({ space: 12 }) {
       Column({ space: 2 }) {
         Text(stat.label)
-          .fontSize(14)
+          .fontSize(15)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.azahar_text_primary'))
+          .fontColor(this.p().onSurface)
         Text(stat.description)
-          .fontSize(11)
-          .fontColor($r('app.color.azahar_text_secondary'))
+          .fontSize(12)
+          .fontColor(this.p().onSurfaceVariant)
         Text(stat.displayPath)
-          .fontSize(10)
-          .fontColor($r('app.color.azahar_text_tertiary'))
+          .fontSize(11)
+          .fontColor(this.p().outline)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -529,466 +749,361 @@ struct SettingsPage {
       Column({ space: 2 }) {
         Text(stat.fileCount > 0 ? `${stat.fileCount} 个文件` : '暂无文件')
           .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(stat.fileCount > 0
-            ? $r('app.color.azahar_text_primary')
-            : $r('app.color.azahar_text_tertiary'))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(stat.fileCount > 0 ? this.p().onSurface : this.p().outline)
         Text(stat.fileCount > 0 ? formatFileSize(stat.totalBytes) : '0 B')
-          .fontSize(11)
-          .fontColor($r('app.color.azahar_text_secondary'))
+          .fontSize(12)
+          .fontColor(this.p().onSurfaceVariant)
       }
       .alignItems(HorizontalAlign.End)
     }
     .width('100%')
-    .padding({ top: 8, bottom: 8 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
   }
 
-  build() {
-    Column() {
-      // Native-style top navigation bar
-      Row({ space: 10 }) {
-        Button({ type: ButtonType.Circle }) {
-          Text('‹')
-            .fontSize(24)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_text_primary'))
-            .offset({ y: -1 })
-        }
-        .width(38)
-        .height(38)
-        .backgroundColor($r('app.color.azahar_card_bg'))
-        .accessibilityText('返回游戏库')
+  @Builder
+  private singleChoiceDialogOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#80000000')
         .onClick(() => {
-          this.navigateBack();
+          this.activeDialog = '';
         })
 
-        Text('设置')
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.azahar_text_primary'))
-
-        Blank()
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: this.topAvoidVp + 10, bottom: 10 })
-      .alignItems(VerticalAlign.Center)
-
-      Scroll() {
-        Column({ space: 12 }) {
-          // 1. Graphics Section
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('图形', '部分选项下次启动游戏生效')
-
-            Column({ space: 4 }) {
-              // Graphics Backend
-              Column({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text('渲染后端')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
-                  Text('默认使用 Vulkan；如遇个别游戏画面异常可切回 OpenGL ES 3.2。')
-                    .fontSize(12)
-                    .lineHeight(17)
-                    .fontColor($r('app.color.azahar_text_secondary'))
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-
-                Row({ space: 8 }) {
-                  this.optionChipBuilder(
-                    'Vulkan（默认）',
-                    this.graphicsBackend === GraphicsBackendValue.VULKAN,
-                    () => {
-                      this.handleSelectBackend(GraphicsBackendValue.VULKAN);
-                    }
-                  )
-                  this.optionChipBuilder(
-                    'OpenGL ES 3.2',
-                    this.graphicsBackend === GraphicsBackendValue.GLES,
-                    () => {
-                      this.handleSelectBackend(GraphicsBackendValue.GLES);
-                    }
-                  )
-                }
-                .width('100%')
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Internal Resolution
-              Column({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text('内部分辨率')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
-                  Text('1x 原生优先保证 FastInterp 帧率与温控；2x 高清提升清晰度。')
-                    .fontSize(12)
-                    .lineHeight(17)
-                    .fontColor($r('app.color.azahar_text_secondary'))
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-
-                Row({ space: 8 }) {
-                  this.optionChipBuilder(
-                    '1x 原生（推荐）',
-                    this.resolutionFactor === ResolutionFactorValue.NATIVE_1X,
-                    () => {
-                      this.handleSelectResolution(ResolutionFactorValue.NATIVE_1X);
-                    }
-                  )
-                  this.optionChipBuilder(
-                    '2x 高清',
-                    this.resolutionFactor === ResolutionFactorValue.HD_2X,
-                    () => {
-                      this.handleSelectResolution(ResolutionFactorValue.HD_2X);
-                    }
-                  )
-                }
-                .width('100%')
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '帧率限制',
-                '默认开启，可稳定 3DS 原始运行节奏并有效控制发热与功耗',
-                this.frameLimitEnabled,
-                (checked: boolean) => {
-                  this.handleToggleFrameLimit(checked);
-                }
-              )
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '异步着色器编译',
-                isAsyncShaderEffective(this.graphicsBackend)
-                  ? '仅对 Vulkan 生效，减少首次特效加载卡顿（重启游戏后生效）'
-                  : '仅对 Vulkan 生效（当前 OpenGL ES 3.2 下自动关闭）',
-                this.asyncShaderCompilation,
-                (checked: boolean) => {
-                  this.handleToggleAsyncShader(checked);
-                }
-              )
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '显示 FPS 性能浮窗',
-                '在画面角落半透明显示实时帧率与当前渲染后端',
-                this.showFpsOverlay,
-                (checked: boolean) => {
-                  this.handleToggleShowFps(checked);
-                }
-              )
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
+      Column({ space: 6 }) {
+        Text(this.getDialogTitle())
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().onSurface)
           .width('100%')
+          .padding({ left: 24, right: 24, top: 22, bottom: 10 })
 
-          // 2. Audio Section
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('音频')
-
-            Column() {
-              this.toggleRowBuilder(
-                '启用音频',
-                '通过 OHAudio 低延迟输出游戏音频，与游戏内静音开关实时同步',
-                this.audioEnabled,
-                (checked: boolean) => {
-                  this.handleToggleAudio(checked);
-                }
-              )
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
-          .width('100%')
-
-          // 3. Controls & Display Section
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('操控与显示')
-
-            Column({ space: 4 }) {
-              // Default Dual-screen Layout Preference
-              Column({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text('默认双屏布局偏好')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
-                  Text('与游戏内悬浮菜单共享，进入模拟页后自动应用。')
-                    .fontSize(12)
-                    .fontColor($r('app.color.azahar_text_secondary'))
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-
-                Row({ space: 8 }) {
-                  this.optionChipBuilder(
-                    '自动',
-                    this.defaultLayoutMode === ScreenLayoutModeValue.AUTO,
-                    () => {
-                      this.handleSelectDefaultLayout(ScreenLayoutModeValue.AUTO);
-                    }
-                  )
-                  this.optionChipBuilder(
-                    '竖屏上下',
-                    this.defaultLayoutMode === ScreenLayoutModeValue.PORTRAIT_STACKED,
-                    () => {
-                      this.handleSelectDefaultLayout(ScreenLayoutModeValue.PORTRAIT_STACKED);
-                    }
-                  )
-                }
-                .width('100%')
-
-                Row({ space: 8 }) {
-                  this.optionChipBuilder(
-                    '横屏并排',
-                    this.defaultLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE,
-                    () => {
-                      this.handleSelectDefaultLayout(ScreenLayoutModeValue.LANDSCAPE_SIDE_BY_SIDE);
-                    }
-                  )
-                  this.optionChipBuilder(
-                    '横屏单屏聚焦',
-                    this.defaultLayoutMode === ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN,
-                    () => {
-                      this.handleSelectDefaultLayout(ScreenLayoutModeValue.LANDSCAPE_SINGLE_SCREEN);
-                    }
-                  )
-                }
-                .width('100%')
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Virtual Pad Opacity Slider
-              Column({ space: 6 }) {
-                Row() {
-                  Text('虚拟按键不透明度')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
-                  Blank()
-                  Text(`${Math.round(this.virtualPadOpacity * 100)}%`)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_accent'))
-                }
-                .width('100%')
-
-                Slider({
-                  value: Math.round(this.virtualPadOpacity * 100),
-                  min: Math.round(VIRTUAL_PAD_OPACITY_MIN * 100),
-                  max: Math.round(VIRTUAL_PAD_OPACITY_MAX * 100),
-                  step: 5,
-                  style: SliderStyle.OutSet,
-                })
-                  .blockColor($r('app.color.azahar_accent'))
-                  .selectedColor($r('app.color.azahar_accent'))
-                  .trackColor($r('app.color.azahar_input_bg'))
-                  .onChange((val: number) => {
-                    this.handleChangePadOpacity(val / 100);
-                  })
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 6 })
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '触感反馈（轻震动）',
-                '按下虚拟按键时提供轻量震动反馈',
-                this.hapticFeedbackEnabled,
-                (checked: boolean) => {
-                  this.handleToggleHaptic(checked);
-                }
-              )
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              this.toggleRowBuilder(
-                '连接物理手柄自动隐藏虚拟按键',
-                '检测到蓝牙或 USB 手柄输入时自动隐藏屏幕按键浮层',
-                this.autoHidePadOnGamepad,
-                (checked: boolean) => {
-                  this.handleToggleAutoHideGamepad(checked);
-                }
-              )
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
-          .width('100%')
-
-          // 4. Data Management Section
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder(
-              '数据管理',
-              this.saveOverview.totalFileCount > 0
-                ? `共 ${this.saveOverview.totalFileCount} 个文件 · ${formatFileSize(this.saveOverview.totalBytes)}`
-                : '沙箱存档为空'
-            )
-
-            Column({ space: 4 }) {
-              // Save Directories Overview
-              ForEach(this.saveOverview.items, (stat: SaveDirStat, index: number) => {
-                Column() {
-                  this.saveDirRowBuilder(stat)
-                  if (index < this.saveOverview.items.length - 1) {
-                    Divider().color($r('app.color.azahar_divider'))
+        Scroll() {
+          Column() {
+            ForEach(this.getDialogOptions(), (opt: RadioOption) => {
+              Row({ space: 16 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  if (this.getDialogSelectedKey() === opt.key) {
+                    Stack()
+                      .width(10)
+                      .height(10)
+                      .borderRadius(5)
+                      .backgroundColor(this.p().primary)
                   }
                 }
-                .width('100%')
-              }, (stat: SaveDirStat) => `${stat.key}_${stat.fileCount}_${stat.totalBytes}`)
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Export Backup Button
-              Column({ space: 8 }) {
-                Button() {
-                  Row({ space: 8 }) {
-                    if (this.isExporting) {
-                      LoadingProgress()
-                        .width(16)
-                        .height(16)
-                        .color(Color.White)
-                    }
-                    Text(this.isExporting ? '正在打包导出...' : '导出存档备份 (.zip)')
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Color.White)
-                  }
-                }
-                .type(ButtonType.Capsule)
-                .width('100%')
-                .height(40)
-                .backgroundColor($r('app.color.azahar_accent'))
-                .enabled(!this.isExporting)
-                .onClick(() => {
-                  this.handleExportSaves();
+                .width(20)
+                .height(20)
+                .borderRadius(10)
+                .border({
+                  width: 2,
+                  color: this.getDialogSelectedKey() === opt.key
+                    ? this.p().primary
+                    : this.p().outline,
                 })
 
-                Text('将非空的 sdmc、nand 与 states 目录打包为 .zip 备份并保存至您指定的公共目录，不会修改或删除沙箱原存档。')
-                  .fontSize(11)
-                  .lineHeight(16)
-                  .fontColor($r('app.color.azahar_text_secondary'))
-                  .width('100%')
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Clear Local Game Library Index
-              Row({ space: 12 }) {
-                Column({ space: 3 }) {
-                  Text('清空本地游戏库索引')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_danger'))
-                  Text(`当前已索引 ${this.libraryEntryCount} 款游戏 · 仅清除列表与图标缓存，不删除磁盘原 ROM`)
-                    .fontSize(12)
-                    .lineHeight(17)
-                    .fontColor($r('app.color.azahar_text_secondary'))
+                if (opt.swatchHex !== undefined && opt.swatchHex.length > 0) {
+                  Stack()
+                    .width(20)
+                    .height(20)
+                    .borderRadius(10)
+                    .backgroundColor(opt.swatchHex)
+                    .border({ width: 1, color: this.p().outlineVariant })
                 }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
 
-                Button(this.isClearingLibrary ? '清空中' : '清空')
-                  .type(ButtonType.Capsule)
-                  .height(32)
-                  .padding({ left: 14, right: 14 })
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.azahar_danger'))
-                  .backgroundColor($r('app.color.azahar_danger_soft'))
-                  .enabled(!this.isClearingLibrary && this.libraryEntryCount > 0)
-                  .onClick(() => {
-                    this.confirmClearLibraryIndex();
-                  })
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-              .alignItems(VerticalAlign.Center)
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
-          .width('100%')
-
-          // 5. About & Compliance Section
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('关于与合规')
-
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text('关于素荣')
+                Text(opt.label)
                   .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.azahar_text_primary'))
-                Text('离线单机说明、开源许可声明（GPLv3+）与致谢')
-                  .fontSize(12)
-                  .fontColor($r('app.color.azahar_text_secondary'))
+                  .fontColor(this.p().onSurface)
+                  .layoutWeight(1)
               }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Text(this.appVersionLabel)
-                .fontSize(13)
-                .fontColor($r('app.color.azahar_text_secondary'))
-
-              Text('›')
-                .fontSize(20)
-                .fontColor($r('app.color.azahar_text_tertiary'))
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-            .stateStyles({
-              pressed: {
-                .backgroundColor($r('app.color.azahar_card_pressed'))
-              },
-              normal: {
-                .backgroundColor($r('app.color.azahar_card_bg'))
-              }
-            })
-            .onClick(() => {
-              this.navigateToAbout();
-            })
+              .width('100%')
+              .padding({ left: 24, right: 24, top: 13, bottom: 13 })
+              .stateStyles({
+                pressed: {
+                  .backgroundColor(this.p().surfacePressed)
+                },
+                normal: {
+                  .backgroundColor(Color.Transparent)
+                }
+              })
+              .onClick(() => {
+                this.handleDialogSelect(opt.key);
+              })
+            }, (opt: RadioOption) => `${this.activeDialog}_${opt.key}`)
           }
           .width('100%')
         }
+        .constraintSize({ maxHeight: 340 })
+        .scrollBar(BarState.Auto)
+
+        Row() {
+          Blank()
+          Button('取消')
+            .type(ButtonType.Normal)
+            .backgroundColor(Color.Transparent)
+            .fontColor(this.p().primary)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.activeDialog = '';
+            })
+        }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 4, bottom: this.bottomAvoidVp + 24 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 14 })
       }
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Auto)
+      .width('86%')
+      .constraintSize({ maxWidth: 360 })
+      .borderRadius(28)
+      .backgroundColor(this.p().surfaceContainer)
+      .shadow({ radius: 24, color: '#40000000', offsetX: 0, offsetY: 8 })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.azahar_page_bg'))
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        // Material 3 Top App Bar (activity_settings.xml MaterialToolbar)
+        Row({ space: 12 }) {
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.ic_back'))
+              .width(24)
+              .height(24)
+              .fillColor(this.p().onSurface)
+          }
+          .width(42)
+          .height(42)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('返回')
+          .onClick(() => {
+            this.navigateBack();
+          })
+
+          Text('设置')
+            .fontSize(22)
+            .fontWeight(FontWeight.Normal)
+            .fontColor(this.p().onSurface)
+
+          Blank()
+        }
+        .width('100%')
+        .padding({ left: 8, right: 16, top: this.topAvoidVp + 6, bottom: 8 })
+        .alignItems(VerticalAlign.Center)
+
+        Scroll() {
+          Column() {
+            // 1. Graphics Section
+            this.sectionHeaderBuilder('图形与渲染器', '部分选项需重启或下次启动游戏后生效')
+
+            this.valueRowBuilder(
+              '图形 API',
+              '默认使用 Vulkan；如遇个别游戏画面异常可切回 OpenGL ES 3.2',
+              this.getBackendDisplayValue(),
+              () => {
+                this.activeDialog = 'backend';
+              }
+            )
+
+            this.valueRowBuilder(
+              '内部分辨率',
+              '1x 原生优先保障 FastInterp 帧率与温控；2 倍提升清晰度',
+              this.getResolutionDisplayValue(),
+              () => {
+                this.activeDialog = 'resolution';
+              }
+            )
+
+            this.switchRowBuilder(
+              '运行速度限制',
+              '启用后将模拟速度限制在 100% 原始节奏，有效控制发热与功耗',
+              this.frameLimitEnabled,
+              (checked: boolean) => {
+                this.handleToggleFrameLimit(checked);
+              }
+            )
+
+            this.switchRowBuilder(
+              '启用异步着色器编译',
+              isAsyncShaderEffective(this.graphicsBackend)
+                ? '在后台编译 Vulkan 着色器以减少首次特效卡顿（重启游戏后生效）'
+                : '仅对 Vulkan 生效（当前 OpenGL ES 3.2 下自动关闭）',
+              this.asyncShaderCompilation,
+              (checked: boolean) => {
+                this.handleToggleAsyncShader(checked);
+              }
+            )
+
+            this.switchRowBuilder(
+              '显示性能统计浮层',
+              '在画面左上角轻量显示实时 FPS、运行速度与当前图形后端',
+              this.showFpsOverlay,
+              (checked: boolean) => {
+                this.handleToggleShowFps(checked);
+              }
+            )
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
+            // 2. Audio Section
+            this.sectionHeaderBuilder('音频')
+
+            this.switchRowBuilder(
+              '启用音频输出',
+              '通过鸿蒙 OHAudio 低延迟输出游戏音频，与游戏内静音开关实时同步',
+              this.audioEnabled,
+              (checked: boolean) => {
+                this.handleToggleAudio(checked);
+              }
+            )
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
+            // 3. Controls & Layout Section
+            this.sectionHeaderBuilder('操控与布局')
+
+            this.valueRowBuilder(
+              '默认双屏布局',
+              '与游戏内侧边抽屉菜单共享，进入模拟页后自动应用',
+              this.getLayoutDisplayValue(),
+              () => {
+                this.activeDialog = 'layout';
+              }
+            )
+
+            // Virtual Pad Opacity Slider (flat Material 3 item)
+            Column({ space: 6 }) {
+              Row() {
+                Text('虚拟按键不透明度')
+                  .fontSize(16)
+                  .fontColor(this.p().onSurface)
+                Blank()
+                Text(`${Math.round(this.virtualPadOpacity * 100)}%`)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.p().primary)
+              }
+              .width('100%')
+
+              Slider({
+                value: Math.round(this.virtualPadOpacity * 100),
+                min: Math.round(VIRTUAL_PAD_OPACITY_MIN * 100),
+                max: Math.round(VIRTUAL_PAD_OPACITY_MAX * 100),
+                step: 5,
+                style: SliderStyle.OutSet,
+              })
+                .blockColor(this.p().primary)
+                .selectedColor(this.p().primary)
+                .trackColor(this.p().surfaceVariant)
+                .onChange((val: number) => {
+                  this.handleChangePadOpacity(val / 100);
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 12, bottom: 10 })
+
+            this.switchRowBuilder(
+              '触感反馈',
+              '按下虚拟按键时提供轻量震动反馈',
+              this.hapticFeedbackEnabled,
+              (checked: boolean) => {
+                this.handleToggleHaptic(checked);
+              }
+            )
+
+            this.switchRowBuilder(
+              '连接物理手柄自动隐藏虚拟按键',
+              '检测到蓝牙或 USB 手柄输入时自动隐藏屏幕按键浮层',
+              this.autoHidePadOnGamepad,
+              (checked: boolean) => {
+                this.handleToggleAutoHideGamepad(checked);
+              }
+            )
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
+            // 4. Appearance Theme Section
+            this.sectionHeaderBuilder('主题')
+
+            this.valueRowBuilder(
+              '主题配色',
+              '复刻 Android 原版 Material 3 色板，浅色与深色模式自动跟随系统',
+              getThemeLabel(this.themeId),
+              () => {
+                this.activeDialog = 'theme';
+              }
+            )
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
+            // 5. Data Management Section
+            this.sectionHeaderBuilder(
+              '数据管理',
+              this.saveOverview.totalFileCount > 0
+                ? `沙箱存档共 ${this.saveOverview.totalFileCount} 个文件 · ${formatFileSize(this.saveOverview.totalBytes)}`
+                : '当前沙箱存档目录为空'
+            )
+
+            ForEach(this.saveOverview.items, (stat: SaveDirStat) => {
+              this.saveDirRowBuilder(stat)
+            }, (stat: SaveDirStat) => `${stat.key}_${stat.fileCount}_${stat.totalBytes}`)
+
+            this.valueRowBuilder(
+              this.isExporting ? '正在打包导出存档...' : '导出存档备份 (.zip)',
+              '将非空的 sdmc、nand 与 states 目录打包为 .zip 导出至公共目录，不修改沙箱原存档',
+              '',
+              () => {
+                this.handleExportSaves();
+              },
+              false,
+              this.isExporting
+            )
+
+            this.valueRowBuilder(
+              this.isClearingLibrary ? '正在清空应用库索引...' : '清空本地应用库索引',
+              `当前已索引 ${this.libraryEntryCount} 款应用 · 仅清除列表与图标缓存，不删除磁盘原 ROM 文件`,
+              '',
+              () => {
+                this.confirmClearLibraryIndex();
+              },
+              true,
+              this.isClearingLibrary
+            )
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
+            // 6. About Section
+            this.sectionHeaderBuilder('关于与合规')
+
+            this.valueRowBuilder(
+              '关于素荣',
+              '离线单机声明、非官方移植说明、开源许可（GPLv3+）与致谢',
+              this.appVersionLabel,
+              () => {
+                this.navigateToAbout();
+              }
+            )
+          }
+          .width('100%')
+          .padding({ bottom: this.bottomAvoidVp + 24 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.p().surface)
+
+      if (this.activeDialog.length > 0) {
+        this.singleChoiceDialogOverlay()
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }

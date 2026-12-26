@@ -5,6 +5,12 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import {
+  APP_STORAGE_IS_DARK,
+  APP_STORAGE_THEME_ID,
+  getM3Palette,
+  M3Palette
+} from '../store/ThemeStore';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharAboutUI';
@@ -25,6 +31,10 @@ const OPEN_SOURCE_CREDITS: CreditItem[] = [
   { name: 'HarmonyOS NEXT NDK (OHAudio / NativeWindow)', role: '鸿蒙原生低延迟音频与图形窗口桥接能力' },
 ];
 
+/**
+ * About page modeled on upstream fragment_about.xml (centered app icon + 20vp-inset dividers + flat rows),
+ * strictly preserving Surong's independent brand, icon, pure-offline compliance, and GPLv3+ attribution.
+ */
 @Entry
 @Component
 struct AboutPage {
@@ -33,8 +43,15 @@ struct AboutPage {
   @State topAvoidVp: number = 0;
   @State bottomAvoidVp: number = 0;
 
+  @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
+  @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
+
   private mainWindow: window.Window | null = null;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
+
+  private p(): M3Palette {
+    return getM3Palette(this.themeId, this.isDark);
+  }
 
   aboutToAppear(): void {
     this.setupAvoidArea();
@@ -145,220 +162,237 @@ struct AboutPage {
   }
 
   @Builder
-  private sectionHeaderBuilder(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontWeight(FontWeight.Medium)
-      .fontColor($r('app.color.azahar_text_secondary'))
-      .width('100%')
-      .padding({ left: 12, right: 12, top: 6, bottom: 4 })
+  private sectionDivider() {
+    Divider()
+      .color(this.p().outlineVariant)
+      .margin({ left: 20, right: 20 })
+  }
+
+  private getVersionLine(): string {
+    const codePart: string = this.versionCode > 0 ? ` (${this.versionCode})` : '';
+    return `v${this.versionName}${codePart} · 上游基准 ${UPSTREAM_VERSION_TAG} · FastInterp ARM64`;
   }
 
   build() {
     Column() {
-      // Top navigation bar
-      Row({ space: 10 }) {
+      // Material 3 Top App Bar (fragment_about.xml MaterialToolbar)
+      Row({ space: 12 }) {
         Button({ type: ButtonType.Circle }) {
-          Text('‹')
-            .fontSize(24)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.azahar_text_primary'))
-            .offset({ y: -1 })
+          Image($r('app.media.ic_back'))
+            .width(24)
+            .height(24)
+            .fillColor(this.p().onSurface)
         }
-        .width(38)
-        .height(38)
-        .backgroundColor($r('app.color.azahar_card_bg'))
-        .accessibilityText('返回设置')
+        .width(42)
+        .height(42)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('返回')
         .onClick(() => {
           this.navigateBack();
         })
 
         Text('关于')
           .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.azahar_text_primary'))
+          .fontWeight(FontWeight.Normal)
+          .fontColor(this.p().onSurface)
 
         Blank()
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.topAvoidVp + 10, bottom: 10 })
+      .padding({ left: 8, right: 16, top: this.topAvoidVp + 6, bottom: 8 })
       .alignItems(VerticalAlign.Center)
 
       Scroll() {
-        Column({ space: 12 }) {
-          // App Identity Header Card
+        Column() {
+          // Centered 104x104vp Surong app logo (never upstream Citra/Azahar logo)
           Column({ space: 10 }) {
-            Image($r('app.media.layered_image'))
-              .width(72)
-              .height(72)
-              .borderRadius(18)
+            Image($r('app.media.startIcon'))
+              .width(104)
+              .height(104)
+              .borderRadius(26)
               .objectFit(ImageFit.Cover)
               .accessibilityText('素荣 应用图标')
 
             Text('素荣')
-              .fontSize(22)
+              .fontSize(20)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.azahar_text_primary'))
-
-            Text(this.versionCode > 0
-              ? `版本 ${this.versionName} (${this.versionCode})`
-              : `版本 ${this.versionName}`)
-              .fontSize(13)
-              .fontColor($r('app.color.azahar_text_secondary'))
-
-            Text('HarmonyOS NEXT 纯离线单机版 · FastInterp 无 JIT')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.azahar_accent'))
-              .backgroundColor($r('app.color.azahar_accent_soft'))
-              .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-              .borderRadius(12)
+              .fontColor(this.p().onSurface)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 24, bottom: 22 })
-          .borderRadius(18)
-          .backgroundColor($r('app.color.azahar_card_bg'))
+          .padding({ top: 18, bottom: 24 })
           .alignItems(HorizontalAlign.Center)
 
-          // Pure Offline Privacy & Compliance Card
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('纯离线单机说明')
+          this.sectionDivider()
 
-            Column({ space: 8 }) {
-              Text('零联网 · 零数据收集 · 纯本地运行')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_text_primary'))
-                .width('100%')
-
-              Text('本应用完全离线运行，未申请网络权限，不会收集、存储、共享或向任何服务器上传您的个人隐私数据，不含第三方统计埋点或广告 SDK。')
-                .fontSize(13)
-                .lineHeight(20)
-                .fontColor($r('app.color.azahar_text_secondary'))
-                .width('100%')
-
-              Text('您的本地游戏库索引、操控偏好及游戏存档（sdmc / nand / states）均仅保存在设备本地应用沙箱中。应用不内置任何游戏 ROM、BIOS 或商业密钥，仅用于运行您合法持有的本地备份文件或开源自制程序。')
-                .fontSize(13)
-                .lineHeight(20)
-                .fontColor($r('app.color.azahar_text_secondary'))
-                .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
-          }
-          .width('100%')
-
-          // Open Source License (GPLv3+) Card
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('开源许可声明（GPLv3+）')
-
-            Column({ space: 10 }) {
-              Text(`基于上游 Azahar ${UPSTREAM_VERSION_TAG} 移植`)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.azahar_text_primary'))
-                .width('100%')
-
-              Text('本软件遵循 GNU 通用公共许可证第 3 版或更高版本（GNU GPLv3+）发布。您有权在遵守 GPLv3+ 条款的前提下获取、修改并重新分发对应衍生源代码。')
-                .fontSize(13)
-                .lineHeight(20)
-                .fontColor($r('app.color.azahar_text_secondary'))
-                .width('100%')
-
-              Divider().color($r('app.color.azahar_divider'))
-
-              // Upstream Repository URL (plain/copyable text only; never launches browser offline)
-              Column({ space: 6 }) {
-                Row() {
-                  Text(`上游仓库（Tag ${UPSTREAM_VERSION_TAG}）`)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.azahar_text_primary'))
-                  Blank()
-                  Button('复制地址')
-                    .type(ButtonType.Capsule)
-                    .height(26)
-                    .padding({ left: 10, right: 10 })
-                    .fontSize(11)
-                    .fontColor($r('app.color.azahar_accent'))
-                    .backgroundColor($r('app.color.azahar_accent_soft'))
-                    .onClick(() => {
-                      this.copyTextToClipboard(UPSTREAM_REPO_URL, '上游仓库地址');
-                    })
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-
-                Text(UPSTREAM_REPO_URL)
-                  .fontSize(12)
-                  .fontColor($r('app.color.azahar_text_secondary'))
-                  .copyOption(CopyOptions.LocalDevice)
-                  .width('100%')
-                  .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                  .borderRadius(10)
-                  .backgroundColor($r('app.color.azahar_input_bg'))
-              }
+          // About & Non-official Port Declaration
+          Column({ space: 6 }) {
+            Text('关于素荣')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
               .width('100%')
 
-              Text('衍生项目说明：素荣（包名 com.hachi.surong）是基于上游 Azahar 开源项目的非官方 HarmonyOS NEXT 移植版本，与上游官方团队无隶属关系；作为 GPLv3+ 衍生工程，按协议要求在公开发布版本时同步提供完整对应源码。')
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor($r('app.color.azahar_text_secondary'))
-                .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
+            Text('素荣（包名 com.hachi.surong）是基于上游 Azahar 开源项目（Tag 2127.1.1）的非官方 HarmonyOS NEXT 单机移植版本，与上游官方团队无隶属关系；采用 FastInterp 纯软件解释器，无 JIT 依赖。')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor(this.p().onSurfaceVariant)
+              .width('100%')
           }
           .width('100%')
+          .padding({ left: 32, right: 32, top: 16, bottom: 16 })
 
-          // Open Source Credits Card
-          Column({ space: 4 }) {
-            this.sectionHeaderBuilder('核心开源依赖致谢')
+          this.sectionDivider()
 
-            Column({ space: 4 }) {
-              ForEach(OPEN_SOURCE_CREDITS, (item: CreditItem, index: number) => {
-                Column() {
-                  Column({ space: 2 }) {
-                    Text(item.name)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.azahar_text_primary'))
-                    Text(item.role)
-                      .fontSize(12)
-                      .lineHeight(17)
-                      .fontColor($r('app.color.azahar_text_secondary'))
-                  }
+          // Pure Offline Privacy & Compliance Statement
+          Column({ space: 6 }) {
+            Text('纯离线单机说明')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
+              .width('100%')
+
+            Text('本应用完全离线运行，未申请网络权限，不会收集、存储、共享或上传任何个人隐私数据，不含第三方统计埋点或广告 SDK。您的本地游戏库索引与存档（sdmc / nand / states）仅保存在设备本地沙箱；应用不内置任何游戏 ROM、BIOS 或商业密钥。')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor(this.p().onSurfaceVariant)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 32, right: 32, top: 16, bottom: 16 })
+
+          this.sectionDivider()
+
+          // Open Source License (GPLv3+)
+          Column({ space: 6 }) {
+            Text('许可证（GNU GPLv3+）')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
+              .width('100%')
+
+            Text('本软件遵循 GNU 通用公共许可证第 3 版或更高版本（GNU GPLv3+）发布。作为 GPLv3+ 衍生工程，按协议要求在公开发布版本时同步提供完整对应源码。')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor(this.p().onSurfaceVariant)
+              .width('100%')
+
+            Text(UPSTREAM_REPO_URL)
+              .fontSize(13)
+              .fontColor(this.p().primary)
+              .copyOption(CopyOptions.LocalDevice)
+              .margin({ top: 4 })
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 32, right: 32, top: 16, bottom: 16 })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.p().surfacePressed)
+            },
+            normal: {
+              .backgroundColor(this.p().surface)
+            }
+          })
+          .onClick(() => {
+            this.copyTextToClipboard(UPSTREAM_REPO_URL, '上游仓库地址');
+          })
+
+          this.sectionDivider()
+
+          // Open Source Credits
+          Column({ space: 8 }) {
+            Text('开源依赖致谢')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
+              .width('100%')
+
+            ForEach(OPEN_SOURCE_CREDITS, (item: CreditItem) => {
+              Column({ space: 2 }) {
+                Text(item.name)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().onSurface)
                   .width('100%')
-                  .alignItems(HorizontalAlign.Start)
-                  .padding({ top: 8, bottom: 8 })
-
-                  if (index < OPEN_SOURCE_CREDITS.length - 1) {
-                    Divider().color($r('app.color.azahar_divider'))
-                  }
-                }
-                .width('100%')
-              }, (item: CreditItem) => item.name)
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-            .borderRadius(16)
-            .backgroundColor($r('app.color.azahar_card_bg'))
+                Text(item.role)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.p().onSurfaceVariant)
+                  .width('100%')
+              }
+              .width('100%')
+              .padding({ top: 2, bottom: 2 })
+            }, (item: CreditItem) => item.name)
           }
           .width('100%')
+          .padding({ left: 32, right: 32, top: 16, bottom: 16 })
+
+          this.sectionDivider()
+
+          // Build Version (click to copy matching fragment_about.xml button_build_hash)
+          Column({ space: 6 }) {
+            Text('构建版本')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
+              .width('100%')
+
+            Text(this.getVersionLine())
+              .fontSize(14)
+              .fontColor(this.p().onSurfaceVariant)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 32, right: 32, top: 16, bottom: 16 })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.p().surfacePressed)
+            },
+            normal: {
+              .backgroundColor(this.p().surface)
+            }
+          })
+          .onClick(() => {
+            this.copyTextToClipboard(this.getVersionLine(), '构建版本信息');
+          })
+
+          this.sectionDivider()
+
+          // Bottom centered GitHub icon button (copies upstream URL offline; never opens browser)
+          Row() {
+            Button() {
+              Row({ space: 8 }) {
+                Image($r('app.media.ic_github'))
+                  .width(22)
+                  .height(22)
+                  .fillColor(this.p().onSurface)
+                Text('复制上游仓库地址')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().onSurface)
+              }
+              .padding({ left: 16, right: 18 })
+            }
+            .type(ButtonType.Capsule)
+            .height(40)
+            .backgroundColor(this.p().surfaceVariant)
+            .onClick(() => {
+              this.copyTextToClipboard(UPSTREAM_REPO_URL, '上游仓库地址');
+            })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 16, bottom: this.bottomAvoidVp + 24 })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 4, bottom: this.bottomAvoidVp + 24 })
       }
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.azahar_page_bg'))
+    .backgroundColor(this.p().surface)
   }
 }
