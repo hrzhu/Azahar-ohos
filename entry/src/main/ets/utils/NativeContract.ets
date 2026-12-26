@@ -105,6 +105,62 @@ export class SaveStateSlotRange {
   static readonly MAX: number = 2;
 }
 
+export class CiaInstallCodeValue {
+  static readonly SUCCESS: number = 0;
+  static readonly ERROR_FAILED_TO_OPEN_FILE: number = 1;
+  static readonly ERROR_FILE_NOT_FOUND: number = 2;
+  static readonly ERROR_ABORTED: number = 3;
+  static readonly ERROR_INVALID: number = 4;
+  static readonly ERROR_ENCRYPTED: number = 5;
+  static readonly ERROR_CANNOT_CHECK_BUNDLE: number = 6;
+  static readonly ERROR_BUSY: number = 7;
+  static readonly ERROR_INTERNAL: number = 8;
+}
+
+export class CiaTitleTypeValue {
+  static readonly APPLICATION: number = 0;
+  static readonly UPDATE: number = 1;
+  static readonly DLC: number = 2;
+  static readonly OTHER: number = 3;
+}
+
+export function getCiaTitleTypeLabel(titleType: number): string {
+  switch (titleType) {
+    case CiaTitleTypeValue.APPLICATION:
+      return '游戏本体';
+    case CiaTitleTypeValue.UPDATE:
+      return '更新补丁';
+    case CiaTitleTypeValue.DLC:
+      return '扩展内容 (DLC)';
+    default:
+      return '系统 / 附加内容';
+  }
+}
+
+export function getCiaInstallErrorMessage(code: number, rawMessage?: string): string {
+  const detail: string = rawMessage !== undefined ? rawMessage.trim() : '';
+  switch (code) {
+    case CiaInstallCodeValue.SUCCESS:
+      return detail.length > 0 ? detail : '安装成功';
+    case CiaInstallCodeValue.ERROR_FAILED_TO_OPEN_FILE:
+      return detail.length > 0 ? detail : '无法打开 CIA 文件，请检查文件是否仍存在。';
+    case CiaInstallCodeValue.ERROR_FILE_NOT_FOUND:
+      return detail.length > 0 ? detail : 'CIA 文件不存在或访问授权已失效。';
+    case CiaInstallCodeValue.ERROR_ABORTED:
+      return detail.length > 0 ? detail : '安装被中止（写入失败，请检查设备剩余存储空间）。';
+    case CiaInstallCodeValue.ERROR_INVALID:
+      return detail.length > 0 ? detail : '不是有效的 CIA 安装包，文件可能已损坏。';
+    case CiaInstallCodeValue.ERROR_ENCRYPTED:
+      return '该 CIA 安装包已加密，请使用合法解密后的 .cia 文件。';
+    case CiaInstallCodeValue.ERROR_CANNOT_CHECK_BUNDLE:
+      return detail.length > 0 ? detail : '无法解析该 CIA 合集包。';
+    case CiaInstallCodeValue.ERROR_BUSY:
+      return '当前正在运行游戏或已有安装任务，请稍后再试。';
+    default:
+      return detail.length > 0 ? detail : '安装 CIA 时发生内部错误，请重试。';
+  }
+}
+
 export function getBackendLabel(backend: number): string {
   return backend === GraphicsBackendValue.GLES ? 'OpenGL ES 3.2' : 'Vulkan';
 }
@@ -322,11 +378,11 @@ export function getLaunchErrorMessage(code: number, rawMessage?: string): string
     case LaunchErrorCodeValue.CORRUPTED_OR_INVALID_FORMAT:
       return detail.length > 0
         ? `文件损坏或格式无效：${detail}`
-        : '文件已损坏或格式无效，请确认是否为合法未加密的 .3ds / .cci / .cxi / .3dsx 文件。';
+        : '文件已损坏或格式无效，请确认是否为合法未加密的 .3ds / .cci / .cxi / .3dsx 或 .cia 文件。';
     case LaunchErrorCodeValue.UNSUPPORTED_FORMAT:
       return detail.length > 0
-        ? `暂不支持该文件格式：${detail}`
-        : '暂不支持该文件格式，请导入未加密的 .3ds / .cci / .cxi / .3dsx 文件。';
+        ? `暂不支持直接运行该文件：${detail}`
+        : '暂不支持该文件格式，请导入未加密的 .3ds / .cci / .cxi / .3dsx 或 .cia 文件。';
     case LaunchErrorCodeValue.INVALID_FD:
     case LaunchErrorCodeValue.FILE_NOT_FOUND:
       return '无法打开原 ROM 文件，可能已被移动、删除或临时授权已失效。可尝试「重新定位」或「移除记录」。';

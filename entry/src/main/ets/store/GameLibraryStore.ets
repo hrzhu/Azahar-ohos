@@ -31,6 +31,8 @@ export interface GameEntry {
   uriInvalid: boolean;
   uriAuthPersisted: boolean;
   isSandbox: boolean;
+  /** Non-empty 16-char uppercase hex Title ID when installed from a CIA into virtual SD/NAND. */
+  installedTitleId: string;
 }
 
 export interface UpsertResult {
@@ -68,6 +70,9 @@ function sanitizeEntry(raw: Partial<GameEntry>): GameEntry | null {
     uriInvalid: raw.uriInvalid === true,
     uriAuthPersisted: raw.uriAuthPersisted === true,
     isSandbox: raw.isSandbox === true,
+    installedTitleId: typeof raw.installedTitleId === 'string'
+      ? raw.installedTitleId.trim().toUpperCase()
+      : '',
   };
   return entry;
 }
@@ -157,7 +162,13 @@ export class GameLibraryStore {
   }
 
   async upsertEntry(incoming: GameEntry): Promise<UpsertResult> {
-    const existingIdx: number = this.entries.findIndex((item: GameEntry) => item.uri === incoming.uri);
+    const existingIdx: number = this.entries.findIndex((item: GameEntry) => {
+      if (item.uri === incoming.uri) {
+        return true;
+      }
+      return incoming.installedTitleId.length > 0 &&
+        item.installedTitleId === incoming.installedTitleId;
+    });
     let updatedExisting: boolean = false;
     let replacedIconPath: string = '';
 
@@ -184,6 +195,9 @@ export class GameLibraryStore {
         uriInvalid: false,
         uriAuthPersisted: incoming.uriAuthPersisted,
         isSandbox: incoming.isSandbox,
+        installedTitleId: incoming.installedTitleId.length > 0
+          ? incoming.installedTitleId
+          : old.installedTitleId,
       };
       this.entries[existingIdx] = merged;
     } else {
@@ -231,6 +245,7 @@ export class GameLibraryStore {
       uriInvalid: false,
       uriAuthPersisted: newData.uriAuthPersisted,
       isSandbox: newData.isSandbox,
+      installedTitleId: newData.installedTitleId,
     };
 
     if (duplicateIdx >= 0) {
@@ -299,6 +314,17 @@ export class GameLibraryStore {
     const idx: number = this.entries.findIndex((item: GameEntry) => item.id === id);
     if (idx >= 0 && this.entries[idx].uriInvalid !== invalid) {
       this.entries[idx].uriInvalid = invalid;
+      await this.persistEntries();
+    }
+    return this.getEntriesSnapshot();
+  }
+
+  async updateEntryUri(id: string, newUri: string): Promise<GameEntry[]> {
+    const idx: number = this.entries.findIndex((item: GameEntry) => item.id === id);
+    if (idx >= 0 && newUri.length > 0 &&
+      (this.entries[idx].uri !== newUri || this.entries[idx].uriInvalid)) {
+      this.entries[idx].uri = newUri;
+      this.entries[idx].uriInvalid = false;
       await this.persistEntries();
     }
     return this.getEntriesSnapshot();

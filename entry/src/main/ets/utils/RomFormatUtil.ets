@@ -4,6 +4,7 @@
 import { fileUri } from '@kit.CoreFileKit';
 
 const SUPPORTED_EXTENSIONS: string[] = ['.3ds', '.cci', '.cxi', '.3dsx'];
+const CIA_EXTENSIONS: string[] = ['.cia', '.zcia', '.bcia'];
 
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -63,6 +64,21 @@ export function getLowerExtension(fileName: string): string {
 export function isSupportedRomFileName(fileName: string): boolean {
   const ext: string = getLowerExtension(fileName);
   return SUPPORTED_EXTENSIONS.indexOf(ext) >= 0;
+}
+
+export function isCiaFileName(fileName: string): boolean {
+  const ext: string = getLowerExtension(fileName);
+  return CIA_EXTENSIONS.indexOf(ext) >= 0;
+}
+
+export function formatCiaVersion(version: number): string {
+  if (!Number.isFinite(version) || version < 0) {
+    return '';
+  }
+  const major: number = (version >> 10) & 0x3F;
+  const minor: number = (version >> 4) & 0x3F;
+  const micro: number = version & 0xF;
+  return `v${major}.${minor}.${micro}`;
 }
 
 export function extractFileNameFromUri(uri: string): string {

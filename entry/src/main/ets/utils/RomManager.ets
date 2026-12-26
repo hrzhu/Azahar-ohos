@@ -103,7 +103,7 @@ export function toDisplayImageUri(iconCachePath: string): string {
   }
 }
 
-async function cacheIconRgbaAsPng(
+export async function cacheIconRgbaAsPng(
   iconRgba: ArrayBuffer | null,
   width: number,
   height: number,
@@ -278,16 +278,23 @@ export async function tryRevokeReadPermission(uri: string, knownPersisted: boole
 
 export async function pickRomUris(
   context: common.UIAbilityContext,
-  multiSelect: boolean
+  multiSelect: boolean,
+  includeCia: boolean = true
 ): Promise<string[]> {
   try {
     const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
     options.selectMode = picker.DocumentSelectMode.FILE;
     options.maxSelectNumber = multiSelect ? 50 : 1;
-    options.fileSuffixFilters = [
-      '3DS ROM|.3ds,.cci,.cxi,.3dsx',
-      '所有文件 (*.*)|.*',
-    ];
+    options.fileSuffixFilters = includeCia
+      ? [
+        '3DS 应用与安装包|.3ds,.cci,.cxi,.3dsx,.cia,.zcia,.bcia',
+        '3DS 安装包|.cia,.zcia,.bcia',
+        '所有文件 (*.*)|.*',
+      ]
+      : [
+        '3DS ROM|.3ds,.cci,.cxi,.3dsx',
+        '所有文件 (*.*)|.*',
+      ];
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
     const uris: string[] = await documentPicker.select(options);
     return Array.isArray(uris) ? uris : [];
@@ -378,6 +385,7 @@ export async function inspectAndBuildGameEntry(
     uriInvalid: false,
     uriAuthPersisted: authPersisted,
     isSandbox: isSandbox,
+    installedTitleId: '',
   };
 
   return {
@@ -387,11 +395,10 @@ export async function inspectAndBuildGameEntry(
   };
 }
 
-export async function importRomsWithPicker(
-  context: common.UIAbilityContext,
+export async function importRomUris(
+  uris: string[],
   cacheDir: string
 ): Promise<ImportSummary> {
-  const uris: string[] = await pickRomUris(context, true);
   if (uris.length === 0) {
     return {
       importedCount: 0,
@@ -434,12 +441,20 @@ export async function importRomsWithPicker(
   };
 }
 
+export async function importRomsWithPicker(
+  context: common.UIAbilityContext,
+  cacheDir: string
+): Promise<ImportSummary> {
+  const uris: string[] = await pickRomUris(context, true, false);
+  return await importRomUris(uris, cacheDir);
+}
+
 export async function relinkRomWithPicker(
   context: common.UIAbilityContext,
   cacheDir: string,
   targetEntry: GameEntry
 ): Promise<RelinkRomResult> {
-  const uris: string[] = await pickRomUris(context, false);
+  const uris: string[] = await pickRomUris(context, false, false);
   if (uris.length === 0) {
     return {
       entry: null,
