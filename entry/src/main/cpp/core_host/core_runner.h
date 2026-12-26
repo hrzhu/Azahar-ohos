@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -203,13 +204,16 @@ private:
     struct PendingSaveStateTask {
         SaveStateOp op{SaveStateOp::None};
         uint32_t slot{0};
+        uint64_t request_id{0};
+        bool in_progress{false};
         bool completed{true};
+        std::chrono::steady_clock::time_point enqueued_at{};
         SaveStateResult result{};
     };
 
     SaveStateResult ExecuteSaveStateRequest(SaveStateOp op, int32_t slot);
     void ProcessPendingSaveStateOnEmuThread();
-    void CancelPendingSaveStateLocked(const std::string& reason);
+    void CancelPendingSaveStateLocked(const std::string& reason, bool force_in_progress = false);
     static std::string BuildSaveStatePath(uint64_t title_id, uint32_t slot);
 
     void ApplyCoreSettings(GraphicsBackend backend);
@@ -238,6 +242,7 @@ private:
     std::condition_variable pause_cv_;
     std::condition_variable savestate_cv_;
     PendingSaveStateTask pending_savestate_{};
+    uint64_t next_savestate_request_id_{1};
     std::atomic<bool> user_paused_{false};
     std::atomic<bool> bg_paused_{false};
     std::atomic<bool> session_loaded_{false};
@@ -255,6 +260,10 @@ private:
     std::string active_surface_id_;
     int32_t surface_width_{0};
     int32_t surface_height_{0};
+    // Lock-free mirror of surface readiness/dimensions for GetRuntimeStats() polling
+    std::atomic<bool> cached_surface_ready_{false};
+    std::atomic<int32_t> cached_surface_width_{0};
+    std::atomic<int32_t> cached_surface_height_{0};
     ScreenLayoutConfig layout_config_{};
     Layout::FramebufferLayout cached_layout_{};
     ScreenLayoutMode cached_effective_mode_{ScreenLayoutMode::PortraitStacked};

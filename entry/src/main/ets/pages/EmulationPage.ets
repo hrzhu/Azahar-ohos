@@ -139,6 +139,8 @@ struct EmulationPage {
   @State activeGamepadName: string = '';
   @State saveSlots: SaveStateSlotInfo[] = [];
   @State saveStateBusy: boolean = false;
+  @State saveStateOp: string = 'idle';
+  @State saveStateActiveSlot: number = -1;
   @State gamepadBindings: GamepadButtonBinding[] = [];
   @State showGamepadMappingModal: boolean = false;
   @State capturingForButton: number = -1;
@@ -239,6 +241,10 @@ struct EmulationPage {
 
   onBackPress(): boolean {
     if (this.menuVisible) {
+      if (this.saveStateBusy) {
+        this.showToast(this.getSaveStateBusyToast());
+        return true;
+      }
       if (this.capturingForButton >= 0) {
         this.capturingForButton = -1;
         return true;
@@ -831,6 +837,10 @@ struct EmulationPage {
   }
 
   private closeMenuAndResume(): void {
+    if (this.saveStateBusy) {
+      this.showToast(this.getSaveStateBusyToast());
+      return;
+    }
     this.showGamepadMappingModal = false;
     this.capturingForButton = -1;
     this.menuVisible = false;
@@ -883,6 +893,10 @@ struct EmulationPage {
   }
 
   private handleMenuTogglePause(): void {
+    if (this.saveStateBusy) {
+      this.showToast(this.getSaveStateBusyToast());
+      return;
+    }
     try {
       if (this.runnerState === EmulationStateValue.RUNNING) {
         azaharNapi.pauseEmulation();
@@ -896,7 +910,8 @@ struct EmulationPage {
   }
 
   private confirmRestartEmulation(): void {
-    if (this.isLaunching || this.isExiting || this.runnerState === EmulationStateValue.STOPPING) {
+    if (this.saveStateBusy || this.isLaunching || this.isExiting ||
+      this.runnerState === EmulationStateValue.STOPPING) {
       return;
     }
     try {
@@ -987,37 +1002,69 @@ struct EmulationPage {
     this.executeSaveState(slot);
   }
 
-  private executeSaveState(slot: number): void {
-    if (this.saveStateBusy) {
+  private getSaveStateBusyToast(): string {
+    if (this.saveStateOp === 'saving') {
+      return `正在保存槽位 ${this.saveStateActiveSlot}，请稍候`;
+    }
+    if (this.saveStateOp === 'loading') {
+      return `正在读取槽位 ${this.saveStateActiveSlot}，请稍候`;
+    }
+    return '正在处理即时存档，请稍候';
+  }
+
+  private async executeSaveState(slot: number): Promise<void> {
+    if (this.saveStateBusy || this.isExiting) {
       return;
     }
     this.saveStateBusy = true;
+    this.saveStateOp = 'saving';
+    this.saveStateActiveSlot = slot;
     try {
-      const res: SaveStateResult = azaharNapi.saveState(slot);
-      this.showToast(getSaveStateErrorMessage(res.code, res.message));
+      const res: SaveStateResult = await azaharNapi.saveState(slot);
+      if (!this.isExiting) {
+        this.showToast(getSaveStateErrorMessage(res.code, res.message));
+      }
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'saveState(%{public}d) threw: %{public}s', slot, JSON.stringify(err));
-      this.showToast('保存即时存档失败');
+      if (!this.isExiting) {
+        this.showToast('保存即时存档失败');
+      }
     } finally {
       this.saveStateBusy = false;
-      this.refreshSaveStatesAndGamepad();
+      this.saveStateOp = 'idle';
+      this.saveStateActiveSlot = -1;
+      if (!this.isExiting) {
+        this.refreshStats();
+        this.refreshSaveStatesAndGamepad();
+      }
     }
   }
 
-  private executeLoadState(slot: number): void {
-    if (this.saveStateBusy) {
+  private async executeLoadState(slot: number): Promise<void> {
+    if (this.saveStateBusy || this.isExiting) {
       return;
     }
     this.saveStateBusy = true;
+    this.saveStateOp = 'loading';
+    this.saveStateActiveSlot = slot;
     try {
-      const res: SaveStateResult = azaharNapi.loadState(slot);
-      this.showToast(getSaveStateErrorMessage(res.code, res.message));
+      const res: SaveStateResult = await azaharNapi.loadState(slot);
+      if (!this.isExiting) {
+        this.showToast(getSaveStateErrorMessage(res.code, res.message));
+      }
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'loadState(%{public}d) threw: %{public}s', slot, JSON.stringify(err));
-      this.showToast('读取即时存档失败');
+      if (!this.isExiting) {
+        this.showToast('读取即时存档失败');
+      }
     } finally {
       this.saveStateBusy = false;
-      this.refreshSaveStatesAndGamepad();
+      this.saveStateOp = 'idle';
+      this.saveStateActiveSlot = -1;
+      if (!this.isExiting) {
+        this.refreshStats();
+        this.refreshSaveStatesAndGamepad();
+      }
     }
   }
 
@@ -1054,6 +1101,8 @@ struct EmulationPage {
       return;
     }
     this.saveStateBusy = true;
+    this.saveStateOp = 'deleting';
+    this.saveStateActiveSlot = slot;
     try {
       const ok: boolean = azaharNapi.deleteSaveState(slot);
       this.showToast(ok ? `已删除槽位 ${slot} 存档` : `槽位 ${slot} 无可删除的存档`);
@@ -1061,6 +1110,8 @@ struct EmulationPage {
       this.showToast('删除即时存档失败');
     } finally {
       this.saveStateBusy = false;
+      this.saveStateOp = 'idle';
+      this.saveStateActiveSlot = -1;
       this.refreshSaveStatesAndGamepad();
     }
   }
@@ -1178,7 +1229,8 @@ struct EmulationPage {
   }
 
   private handleSwitchBackend(targetBackend: number): void {
-    if (this.activeBackend === targetBackend ||
+    if (this.saveStateBusy ||
+      this.activeBackend === targetBackend ||
       this.isExiting ||
       this.runnerState === EmulationStateValue.STOPPING) {
       return;
@@ -1428,6 +1480,8 @@ struct EmulationPage {
           rightAvoidVp: this.rightAvoidVp,
           saveSlots: this.saveSlots,
           saveStateBusy: this.saveStateBusy,
+          saveStateOp: this.saveStateOp,
+          saveStateActiveSlot: this.saveStateActiveSlot,
           gamepadAvailable: this.gamepadAvailable,
           gamepadConnectedCount: this.gamepadConnectedCount,
           activeGamepadName: this.activeGamepadName,
@@ -1444,6 +1498,10 @@ struct EmulationPage {
             this.confirmRestartEmulation();
           },
           onExit: () => {
+            if (this.saveStateBusy) {
+              this.showToast(this.getSaveStateBusyToast());
+              return;
+            }
             this.safeExit();
           },
           onSaveSlot: (slot: number, overwrite: boolean) => {

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -746,10 +747,110 @@ napi_value ResetGamepadMapping(napi_env env, napi_callback_info /*info*/) {
 }
 
 // ============================================================================
-// Phase 3A: Save States (Slots 1 ~ 2)
+// Phase 3A: Save States (Slots 1 ~ 2, async Promise via napi_create_async_work)
 // ============================================================================
 
-// saveState(slot: number): SaveStateResult
+struct SaveStateAsyncWorkData {
+    napi_async_work work{nullptr};
+    napi_deferred deferred{nullptr};
+    bool is_save{false};
+    int32_t slot{0};
+    AzaharOhos::SaveStateResult result{};
+};
+
+void SaveStateAsyncExecute(napi_env /*env*/, void* raw_data) {
+    auto* data = static_cast<SaveStateAsyncWorkData*>(raw_data);
+    if (!data) {
+        return;
+    }
+    if (data->is_save) {
+        data->result = AzaharOhos::CoreRunner::GetInstance().SaveState(data->slot);
+    } else {
+        data->result = AzaharOhos::CoreRunner::GetInstance().LoadState(data->slot);
+    }
+}
+
+void SaveStateAsyncComplete(napi_env env, napi_status status, void* raw_data) {
+    std::unique_ptr<SaveStateAsyncWorkData> data(static_cast<SaveStateAsyncWorkData*>(raw_data));
+    if (!data) {
+        return;
+    }
+    if (data->work != nullptr) {
+        napi_delete_async_work(env, data->work);
+        data->work = nullptr;
+    }
+    if (data->deferred == nullptr) {
+        return;
+    }
+    if (status == napi_cancelled) {
+        AzaharOhos::SaveStateResult cancelled{
+            false, AzaharOhos::SaveStateErrorCode::InternalError, "即时存档任务已取消"};
+        napi_value js_cancelled = MakeSaveStateResult(env, cancelled);
+        if (js_cancelled != nullptr) {
+            napi_resolve_deferred(env, data->deferred, js_cancelled);
+        } else {
+            napi_reject_deferred(env, data->deferred, MakeString(env, "SaveState cancelled"));
+        }
+        return;
+    }
+    napi_value js_result = MakeSaveStateResult(env, data->result);
+    if (js_result != nullptr) {
+        napi_resolve_deferred(env, data->deferred, js_result);
+    } else {
+        napi_reject_deferred(env, data->deferred,
+                             MakeString(env, "Failed to create SaveStateResult object"));
+    }
+}
+
+napi_value QueueSaveStateAsyncWork(napi_env env, bool is_save, int32_t slot) {
+    napi_value promise = nullptr;
+    napi_deferred deferred = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok || promise == nullptr ||
+        deferred == nullptr) {
+        napi_throw_error(env, nullptr, "Failed to create SaveState promise");
+        return nullptr;
+    }
+
+    auto data = std::make_unique<SaveStateAsyncWorkData>();
+    data->deferred = deferred;
+    data->is_save = is_save;
+    data->slot = slot;
+
+    napi_value resource_name = nullptr;
+    const char* work_label = is_save ? "AzaharSaveState" : "AzaharLoadState";
+    if (napi_create_string_utf8(env, work_label, NAPI_AUTO_LENGTH, &resource_name) != napi_ok ||
+        napi_create_async_work(env, nullptr, resource_name, SaveStateAsyncExecute,
+                               SaveStateAsyncComplete, data.get(), &data->work) != napi_ok) {
+        AzaharOhos::SaveStateResult err{
+            false, AzaharOhos::SaveStateErrorCode::InternalError, "创建即时存档异步任务失败"};
+        napi_value js_err = MakeSaveStateResult(env, err);
+        if (js_err != nullptr) {
+            napi_resolve_deferred(env, deferred, js_err);
+        } else {
+            napi_reject_deferred(env, deferred, MakeString(env, "Failed to create async work"));
+        }
+        return promise;
+    }
+
+    if (napi_queue_async_work(env, data->work) != napi_ok) {
+        napi_delete_async_work(env, data->work);
+        AzaharOhos::SaveStateResult err{
+            false, AzaharOhos::SaveStateErrorCode::InternalError, "提交即时存档异步任务失败"};
+        napi_value js_err = MakeSaveStateResult(env, err);
+        if (js_err != nullptr) {
+            napi_resolve_deferred(env, deferred, js_err);
+        } else {
+            napi_reject_deferred(env, deferred, MakeString(env, "Failed to queue async work"));
+        }
+        return promise;
+    }
+
+    // Ownership transferred to NAPI async work lifecycle (deleted in SaveStateAsyncComplete).
+    (void)data.release();
+    return promise;
+}
+
+// saveState(slot: number): Promise<SaveStateResult>
 napi_value SaveState(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -762,10 +863,10 @@ napi_value SaveState(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, nullptr, "slot must be a number");
         return nullptr;
     }
-    return MakeSaveStateResult(env, AzaharOhos::CoreRunner::GetInstance().SaveState(slot));
+    return QueueSaveStateAsyncWork(env, /*is_save=*/true, slot);
 }
 
-// loadState(slot: number): SaveStateResult
+// loadState(slot: number): Promise<SaveStateResult>
 napi_value LoadState(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -778,7 +879,7 @@ napi_value LoadState(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, nullptr, "slot must be a number");
         return nullptr;
     }
-    return MakeSaveStateResult(env, AzaharOhos::CoreRunner::GetInstance().LoadState(slot));
+    return QueueSaveStateAsyncWork(env, /*is_save=*/false, slot);
 }
 
 // deleteSaveState(slot: number): boolean

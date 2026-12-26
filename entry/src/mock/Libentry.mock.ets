@@ -1,4 +1,11 @@
-import { LaunchResult, RomMetadata, RuntimeStats, SaveDirectories } from 'libentry.so';
+import {
+  LaunchResult,
+  RomMetadata,
+  RuntimeStats,
+  SaveDirectories,
+  SaveStateResult,
+  SaveStateSlotInfo
+} from 'libentry.so';
 
 const NativeMock: Record<string, Object> = {
   'add': (a: number, b: number): number => {
@@ -83,6 +90,20 @@ const NativeMock: Record<string, Object> = {
   },
   'getFrameLimitEnabled': (): boolean => {
     return true;
+  },
+  'saveState': async (slot: number): Promise<SaveStateResult> => {
+    const res: SaveStateResult = { ok: true, code: 0, message: `已保存至槽位 ${slot}` };
+    return res;
+  },
+  'loadState': async (slot: number): Promise<SaveStateResult> => {
+    const res: SaveStateResult = { ok: true, code: 0, message: `已读取槽位 ${slot}` };
+    return res;
+  },
+  'deleteSaveState': (): boolean => {
+    return true;
+  },
+  'listSaveStates': (): SaveStateSlotInfo[] => {
+    return [];
   },
   'parseRomMetadata': (): RomMetadata => {
     const meta: RomMetadata = {

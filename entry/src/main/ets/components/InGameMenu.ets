@@ -57,6 +57,8 @@ export struct InGameMenu {
 
   @Prop saveSlots: SaveStateSlotInfo[] = [];
   @Prop saveStateBusy: boolean = false;
+  @Prop saveStateOp: string = 'idle';
+  @Prop saveStateActiveSlot: number = -1;
   @Prop gamepadAvailable: boolean = false;
   @Prop gamepadConnectedCount: number = 0;
   @Prop activeGamepadName: string = '';
@@ -118,8 +120,45 @@ export struct InGameMenu {
     return false;
   }
 
+  private getSaveStateSectionSubtitle(): string {
+    if (!this.saveStateBusy) {
+      return '槽位 1 ~ 2';
+    }
+    const slotSuffix: string = this.saveStateActiveSlot > 0 ? `槽位 ${this.saveStateActiveSlot}` : '';
+    if (this.saveStateOp === 'saving') {
+      return `正在保存${slotSuffix}...`;
+    }
+    if (this.saveStateOp === 'loading') {
+      return `正在读取${slotSuffix}...`;
+    }
+    if (this.saveStateOp === 'deleting') {
+      return `正在删除${slotSuffix}...`;
+    }
+    return '处理中...';
+  }
+
+  private getSlotActiveStatusText(): string {
+    if (this.saveStateOp === 'loading') {
+      return '正在读取...';
+    }
+    if (this.saveStateOp === 'deleting') {
+      return '正在删除...';
+    }
+    return '正在保存...';
+  }
+
+  private getSlotActiveBadgeText(): string {
+    if (this.saveStateOp === 'loading') {
+      return '读取中';
+    }
+    if (this.saveStateOp === 'deleting') {
+      return '删除中';
+    }
+    return '保存中';
+  }
+
   @Builder
-  private sectionTitleBuilder(title: string, subtitle?: string) {
+  private sectionTitleBuilder(title: string, subtitle?: string, highlightSubtitle: boolean = false) {
     Row() {
       Text(title)
         .fontSize(13)
@@ -129,7 +168,10 @@ export struct InGameMenu {
       if (subtitle !== undefined && subtitle.length > 0) {
         Text(subtitle)
           .fontSize(11)
-          .fontColor($r('app.color.azahar_text_tertiary'))
+          .fontWeight(highlightSubtitle ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(highlightSubtitle
+            ? $r('app.color.azahar_accent')
+            : $r('app.color.azahar_text_tertiary'))
       }
     }
     .width('100%')
@@ -214,7 +256,12 @@ export struct InGameMenu {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.azahar_text_primary'))
 
-        if (!info.exists) {
+        if (this.saveStateBusy && this.saveStateActiveSlot === info.slot) {
+          Text(this.getSlotActiveStatusText())
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.azahar_accent'))
+        } else if (!info.exists) {
           Text('空槽位')
             .fontSize(11)
             .fontColor($r('app.color.azahar_text_tertiary'))
@@ -232,48 +279,66 @@ export struct InGameMenu {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      // Slot actions
-      Button('保存')
-        .type(ButtonType.Capsule)
+      // Slot actions or inline loading indicator
+      if (this.saveStateBusy && this.saveStateActiveSlot === info.slot) {
+        Row({ space: 6 }) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color($r('app.color.azahar_accent'))
+          Text(this.getSlotActiveBadgeText())
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.azahar_accent'))
+        }
         .height(28)
-        .padding({ left: 10, right: 10 })
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Color.White)
-        .backgroundColor($r('app.color.azahar_accent'))
-        .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching)
-        .onClick(() => {
-          this.onSaveSlot(info.slot, info.exists);
-        })
-
-      Button('读取')
-        .type(ButtonType.Capsule)
-        .height(28)
-        .padding({ left: 10, right: 10 })
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(info.exists && info.status !== 'outdated'
-          ? $r('app.color.azahar_accent')
-          : $r('app.color.azahar_text_tertiary'))
-        .backgroundColor($r('app.color.azahar_input_bg'))
-        .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching && info.exists && info.status !== 'outdated')
-        .onClick(() => {
-          this.onLoadSlot(info.slot);
-        })
-
-      if (info.exists) {
-        Button('删')
-          .type(ButtonType.Circle)
-          .width(28)
+        .padding({ left: 6, right: 4 })
+        .alignItems(VerticalAlign.Center)
+        .accessibilityGroup(true)
+        .accessibilityText(`槽位 ${info.slot}${this.getSlotActiveStatusText()}`)
+      } else {
+        Button('保存')
+          .type(ButtonType.Capsule)
           .height(28)
+          .padding({ left: 10, right: 10 })
           .fontSize(11)
-          .fontColor($r('app.color.azahar_danger'))
-          .backgroundColor($r('app.color.azahar_danger_soft'))
-          .enabled(!this.saveStateBusy)
-          .accessibilityText(`删除槽位 ${info.slot} 存档`)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .backgroundColor($r('app.color.azahar_accent'))
+          .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching)
           .onClick(() => {
-            this.onDeleteSlot(info.slot);
+            this.onSaveSlot(info.slot, info.exists);
           })
+
+        Button('读取')
+          .type(ButtonType.Capsule)
+          .height(28)
+          .padding({ left: 10, right: 10 })
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(info.exists && info.status !== 'outdated'
+            ? $r('app.color.azahar_accent')
+            : $r('app.color.azahar_text_tertiary'))
+          .backgroundColor($r('app.color.azahar_input_bg'))
+          .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching && info.exists && info.status !== 'outdated')
+          .onClick(() => {
+            this.onLoadSlot(info.slot);
+          })
+
+        if (info.exists) {
+          Button('删')
+            .type(ButtonType.Circle)
+            .width(28)
+            .height(28)
+            .fontSize(11)
+            .fontColor($r('app.color.azahar_danger'))
+            .backgroundColor($r('app.color.azahar_danger_soft'))
+            .enabled(!this.saveStateBusy)
+            .accessibilityText(`删除槽位 ${info.slot} 存档`)
+            .onClick(() => {
+              this.onDeleteSlot(info.slot);
+            })
+        }
       }
     }
     .width('100%')
@@ -320,6 +385,7 @@ export struct InGameMenu {
         .width(34)
         .height(34)
         .backgroundColor($r('app.color.azahar_input_bg'))
+        .enabled(!this.saveStateBusy)
         .accessibilityText('关闭菜单并继续游戏')
         .onClick(() => {
           this.onResume();
@@ -342,6 +408,7 @@ export struct InGameMenu {
               .fontWeight(FontWeight.Medium)
               .fontColor(Color.White)
               .backgroundColor($r('app.color.azahar_accent'))
+              .enabled(!this.saveStateBusy)
               .onClick(() => {
                 this.onResume();
               })
@@ -353,7 +420,7 @@ export struct InGameMenu {
                 .fontSize(13)
                 .fontColor($r('app.color.azahar_text_primary'))
                 .backgroundColor($r('app.color.azahar_card_bg'))
-                .enabled(this.isActiveSession && !this.isLaunching)
+                .enabled(!this.saveStateBusy && this.isActiveSession && !this.isLaunching)
                 .layoutWeight(1)
                 .onClick(() => {
                   this.onTogglePause();
@@ -365,7 +432,7 @@ export struct InGameMenu {
                 .fontSize(13)
                 .fontColor($r('app.color.azahar_text_primary'))
                 .backgroundColor($r('app.color.azahar_card_bg'))
-                .enabled(!this.isLaunching)
+                .enabled(!this.saveStateBusy && !this.isLaunching)
                 .layoutWeight(1)
                 .onClick(() => {
                   this.onRestart();
@@ -378,6 +445,7 @@ export struct InGameMenu {
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.azahar_danger'))
                 .backgroundColor($r('app.color.azahar_danger_soft'))
+                .enabled(!this.saveStateBusy)
                 .layoutWeight(1.2)
                 .onClick(() => {
                   this.onExit();
@@ -389,7 +457,7 @@ export struct InGameMenu {
 
           // 2. Save States (Slots 1 ~ 2)
           Column({ space: 6 }) {
-            this.sectionTitleBuilder('即时存档', this.saveStateBusy ? '处理中...' : '槽位 1 ~ 2')
+            this.sectionTitleBuilder('即时存档', this.getSaveStateSectionSubtitle(), this.saveStateBusy)
 
             ForEach(this.saveSlots, (slot: SaveStateSlotInfo) => {
               this.saveSlotRowBuilder(slot)
@@ -456,7 +524,7 @@ export struct InGameMenu {
                       ? Color.White : $r('app.color.azahar_text_primary'))
                     .backgroundColor(this.activeBackend === GraphicsBackendValue.VULKAN
                       ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
-                    .enabled(!this.isLaunching)
+                    .enabled(!this.saveStateBusy && !this.isLaunching)
                     .layoutWeight(1)
                     .onClick(() => {
                       this.onSwitchBackend(GraphicsBackendValue.VULKAN);
@@ -472,7 +540,7 @@ export struct InGameMenu {
                       ? Color.White : $r('app.color.azahar_text_primary'))
                     .backgroundColor(this.activeBackend === GraphicsBackendValue.GLES
                       ? $r('app.color.azahar_accent') : $r('app.color.azahar_input_bg'))
-                    .enabled(!this.isLaunching)
+                    .enabled(!this.saveStateBusy && !this.isLaunching)
                     .layoutWeight(1)
                     .onClick(() => {
                       this.onSwitchBackend(GraphicsBackendValue.GLES);
@@ -785,6 +853,9 @@ export struct InGameMenu {
         .height('100%')
         .backgroundColor('#80000000')
         .onClick(() => {
+          if (this.saveStateBusy) {
+            return;
+          }
           if (this.showGamepadMappingModal) {
             this.onCloseGamepadMapping();
           } else {

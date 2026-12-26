@@ -286,8 +286,8 @@ export const setGamepadButtonMapping: (physicalKeyCode: number, button: number) 
 export const getGamepadButtonMapping: () => GamepadButtonBinding[];
 export const resetGamepadMapping: () => void;
 
-export const saveState: (slot: number) => SaveStateResult;
-export const loadState: (slot: number) => SaveStateResult;
+export const saveState: (slot: number) => Promise<SaveStateResult>;
+export const loadState: (slot: number) => Promise<SaveStateResult>;
 export const deleteSaveState: (slot: number) => boolean;
 export const listSaveStates: () => SaveStateSlotInfo[];
 

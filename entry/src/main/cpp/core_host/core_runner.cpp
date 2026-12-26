@@ -155,6 +155,9 @@ CoreRunner::~CoreRunner() {
         OH_NativeWindow_DestroyNativeWindow(native_window_);
         native_window_ = nullptr;
     }
+    cached_surface_ready_.store(false, std::memory_order_release);
+    cached_surface_width_.store(0, std::memory_order_release);
+    cached_surface_height_.store(0, std::memory_order_release);
 }
 
 std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
@@ -306,6 +309,9 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
         active_surface_id_ = surface_id_str;
         surface_width_ = width;
         surface_height_ = height;
+        cached_surface_ready_.store(true, std::memory_order_release);
+        cached_surface_width_.store(width, std::memory_order_release);
+        cached_surface_height_.store(height, std::memory_order_release);
         UpdateCachedLayoutLocked();
 
         if (window_) {
@@ -347,6 +353,8 @@ void CoreRunner::OnSurfaceChanged(const std::string& surface_id_str, int32_t wid
     }
     surface_width_ = width;
     surface_height_ = height;
+    cached_surface_width_.store(width, std::memory_order_release);
+    cached_surface_height_.store(height, std::memory_order_release);
     UpdateCachedLayoutLocked();
 
     if (window_) {
@@ -384,6 +392,9 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
             active_surface_id_.clear();
             surface_width_ = 0;
             surface_height_ = 0;
+            cached_surface_ready_.store(false, std::memory_order_release);
+            cached_surface_width_.store(0, std::memory_order_release);
+            cached_surface_height_.store(0, std::memory_order_release);
             UpdateCachedLayoutLocked();
         }
     }
@@ -764,6 +775,7 @@ void CoreRunner::StopLocked(bool release_rom_source) {
             stop_requested_.store(true, std::memory_order_release);
             user_paused_.store(false, std::memory_order_release);
             bg_paused_.store(false, std::memory_order_release);
+            CancelPendingSaveStateLocked("模拟会话已停止，操作已取消", /*force_in_progress=*/false);
         }
         pause_cv_.notify_all();
 
@@ -984,9 +996,10 @@ std::string CoreRunner::BuildSaveStatePath(uint64_t title_id, uint32_t slot) {
                        FileUtil::GetUserPath(FileUtil::UserPath::StatesDir), title_id, slot);
 }
 
-void CoreRunner::CancelPendingSaveStateLocked(const std::string& reason) {
-    if (!pending_savestate_.completed) {
+void CoreRunner::CancelPendingSaveStateLocked(const std::string& reason, bool force_in_progress) {
+    if (!pending_savestate_.completed && (force_in_progress || !pending_savestate_.in_progress)) {
         pending_savestate_.op = SaveStateOp::None;
+        pending_savestate_.in_progress = false;
         pending_savestate_.completed = true;
         pending_savestate_.result = {false, SaveStateErrorCode::NotRunning, reason};
         savestate_cv_.notify_all();
@@ -1002,29 +1015,42 @@ SaveStateResult CoreRunner::LoadState(int32_t slot) {
 }
 
 SaveStateResult CoreRunner::ExecuteSaveStateRequest(SaveStateOp op, int32_t slot) {
+    const auto req_start = std::chrono::steady_clock::now();
+    const char* op_name = (op == SaveStateOp::Save) ? "SaveState" : "LoadState";
+
     if (slot < kMinSaveStateSlot || slot > kMaxSaveStateSlot) {
         return {false, SaveStateErrorCode::InvalidSlot,
                 "即时存档槽位无效（仅支持 1 ~ 2 号槽位）"};
     }
 
-    std::scoped_lock lock(control_mutex_);
-    const auto cur = state_.load(std::memory_order_acquire);
-    if ((cur != RunnerState::Running && cur != RunnerState::Paused) ||
-        !session_loaded_.load(std::memory_order_acquire) || !emu_thread_.joinable()) {
-        return {false, SaveStateErrorCode::NotRunning,
-                "当前没有运行或暂停中的游戏会话，无法执行即时存档操作"};
+    // Hold control_mutex_ only briefly to validate lifecycle state and snapshot title_id.
+    // Never hold control_mutex_ across the condition wait so OnAppBackground/Stop cannot deadlock.
+    uint64_t tid = 0;
+    {
+        std::scoped_lock lock(control_mutex_);
+        const auto cur = state_.load(std::memory_order_acquire);
+        if ((cur != RunnerState::Running && cur != RunnerState::Paused) ||
+            !session_loaded_.load(std::memory_order_acquire) || !emu_thread_.joinable()) {
+            return {false, SaveStateErrorCode::NotRunning,
+                    "当前没有运行或暂停中的游戏会话，无法执行即时存档操作"};
+        }
+        tid = active_title_id_.load(std::memory_order_acquire);
     }
 
-    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
     const uint32_t u_slot = static_cast<uint32_t>(slot);
+    int64_t precheck_ms = 0;
 
     if (op == SaveStateOp::Load) {
+        const auto precheck_start = std::chrono::steady_clock::now();
         const std::string path = BuildSaveStatePath(tid, u_slot);
         if (!FileUtil::Exists(path)) {
             return {false, SaveStateErrorCode::SlotNotFound,
                     "槽位 " + std::to_string(slot) + " 暂无即时存档"};
         }
         const Core::SaveStateInfo info = Core::GetSaveStateInfo(tid, 0, u_slot);
+        precheck_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - precheck_start)
+                          .count();
         if (info.slot != u_slot) {
             return {false, SaveStateErrorCode::IoError,
                     "槽位 " + std::to_string(slot) + " 的即时存档文件损坏或与当前游戏不匹配"};
@@ -1035,53 +1061,92 @@ SaveStateResult CoreRunner::ExecuteSaveStateRequest(SaveStateOp op, int32_t slot
         }
     }
 
+    uint64_t my_request_id = 0;
     std::unique_lock<std::mutex> plock(pause_mutex_);
-    if (!pending_savestate_.completed) {
+    if (stop_requested_.load(std::memory_order_acquire) ||
+        !session_loaded_.load(std::memory_order_acquire)) {
+        return {false, SaveStateErrorCode::NotRunning,
+                "当前没有运行或暂停中的游戏会话，无法执行即时存档操作"};
+    }
+    if (!pending_savestate_.completed || pending_savestate_.in_progress) {
         return {false, SaveStateErrorCode::Busy, "已有即时存档任务正在执行，请稍候"};
     }
 
+    my_request_id = next_savestate_request_id_++;
     pending_savestate_.op = op;
     pending_savestate_.slot = u_slot;
+    pending_savestate_.request_id = my_request_id;
+    pending_savestate_.in_progress = false;
     pending_savestate_.completed = false;
+    pending_savestate_.enqueued_at = std::chrono::steady_clock::now();
     pending_savestate_.result = {false, SaveStateErrorCode::InternalError, "操作未完成"};
 
     // Wake EmulationThreadMain whether it is sleeping in Paused state or in Running frame_limiter
     pause_cv_.notify_all();
     Core::System::GetInstance().NotifyPendingWork();
 
-    const bool finished = savestate_cv_.wait_for(plock, std::chrono::seconds(20), [this] {
-        return pending_savestate_.completed || stop_requested_.load(std::memory_order_acquire);
+    const bool finished = savestate_cv_.wait_for(plock, std::chrono::seconds(20), [&] {
+        return pending_savestate_.completed || pending_savestate_.request_id != my_request_id;
     });
 
+    const int64_t total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - req_start)
+                                 .count();
+
     if (!finished) {
-        pending_savestate_.op = SaveStateOp::None;
-        pending_savestate_.completed = true;
+        if (pending_savestate_.request_id == my_request_id && !pending_savestate_.in_progress) {
+            // Still queued and never started on EmulationThread; cancel cleanly.
+            pending_savestate_.op = SaveStateOp::None;
+            pending_savestate_.completed = true;
+        }
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "[SaveStatePerf] op=%{public}s slot=%{public}u TIMEOUT precheck=%{public}lldms "
+                     "total=%{public}lldms in_progress=%{public}d",
+                     op_name, u_slot, static_cast<long long>(precheck_ms),
+                     static_cast<long long>(total_ms), pending_savestate_.in_progress ? 1 : 0);
         return {false, SaveStateErrorCode::AsyncPendingTimeout, "即时存档任务等待超时"};
     }
-    if (!pending_savestate_.completed) {
-        pending_savestate_.op = SaveStateOp::None;
-        pending_savestate_.completed = true;
+
+    if (pending_savestate_.request_id != my_request_id) {
         return {false, SaveStateErrorCode::NotRunning, "模拟会话已停止，操作已取消"};
     }
-    return pending_savestate_.result;
+
+    SaveStateResult res = pending_savestate_.result;
+    plock.unlock();
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "[SaveStatePerf] op=%{public}s slot=%{public}u ok=%{public}d code=%{public}d "
+                 "precheck=%{public}lldms total=%{public}lldms",
+                 op_name, u_slot, res.ok ? 1 : 0, static_cast<int>(res.code),
+                 static_cast<long long>(precheck_ms), static_cast<long long>(total_ms));
+    return res;
 }
 
 void CoreRunner::ProcessPendingSaveStateOnEmuThread() {
     SaveStateOp op = SaveStateOp::None;
     uint32_t slot = 0;
+    std::chrono::steady_clock::time_point enqueued_at{};
     {
         std::scoped_lock plock(pause_mutex_);
-        if (pending_savestate_.completed || pending_savestate_.op == SaveStateOp::None) {
+        if (pending_savestate_.completed || pending_savestate_.in_progress ||
+            pending_savestate_.op == SaveStateOp::None) {
             return;
         }
         op = pending_savestate_.op;
         slot = pending_savestate_.slot;
+        enqueued_at = pending_savestate_.enqueued_at;
+        pending_savestate_.in_progress = true;
     }
+
+    const auto emu_start = std::chrono::steady_clock::now();
+    const int64_t queue_wait_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(emu_start - enqueued_at).count();
 
     auto complete_task = [this](SaveStateResult res) {
         {
             std::scoped_lock plock(pause_mutex_);
             pending_savestate_.op = SaveStateOp::None;
+            pending_savestate_.in_progress = false;
             pending_savestate_.result = std::move(res);
             pending_savestate_.completed = true;
         }
@@ -1112,21 +1177,46 @@ void CoreRunner::ProcessPendingSaveStateOnEmuThread() {
             return;
         }
     }
+    const int64_t async_drain_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - wait_start)
+                                       .count();
 
     const bool is_save = (op == SaveStateOp::Save);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "Executing %{public}s on EmulationThread (slot=%{public}u, paused=%{public}d)",
-                 is_save ? "SaveState" : "LoadState", slot, IsPauseRequested() ? 1 : 0);
+                 "Executing %{public}s on EmulationThread (slot=%{public}u, paused=%{public}d, "
+                 "queue_wait=%{public}lldms, async_drain=%{public}lldms)",
+                 is_save ? "SaveState" : "LoadState", slot, IsPauseRequested() ? 1 : 0,
+                 static_cast<long long>(queue_wait_ms), static_cast<long long>(async_drain_ms));
 
     try {
         if (window_) {
             window_->MakeCurrent();
         }
         if (is_save) {
+            const auto core_start = std::chrono::steady_clock::now();
             system.SaveState(slot);
+            const auto flush_start = std::chrono::steady_clock::now();
             (void)std::fflush(nullptr);
+            const auto done_time = std::chrono::steady_clock::now();
+
+            const int64_t core_exec_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(flush_start - core_start)
+                    .count();
+            const int64_t flush_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(done_time - flush_start)
+                    .count();
+            const int64_t total_emu_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(done_time - emu_start)
+                    .count();
+
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                         "SaveState completed (slot=%{public}u)", slot);
+                         "[SaveStatePerf] EmulationThread SaveState slot=%{public}u "
+                         "queue_wait=%{public}lldms async_drain=%{public}lldms "
+                         "core_save=%{public}lldms fflush=%{public}lldms emu_total=%{public}lldms",
+                         slot, static_cast<long long>(queue_wait_ms),
+                         static_cast<long long>(async_drain_ms),
+                         static_cast<long long>(core_exec_ms), static_cast<long long>(flush_ms),
+                         static_cast<long long>(total_emu_ms));
             complete_task({true, SaveStateErrorCode::Success,
                            "已保存至槽位 " + std::to_string(slot)});
         } else {
@@ -1138,18 +1228,35 @@ void CoreRunner::ProcessPendingSaveStateOnEmuThread() {
                 }
             });
 
+            const auto core_start = std::chrono::steady_clock::now();
             // Hold surface_mutex_ across LoadState so GLPresent thread cannot touch GPU
             // while System::serialize tears down and reinitializes GPU/renderer.
             {
                 std::scoped_lock surf_lock(surface_mutex_);
                 system.LoadState(slot);
             }
+            const auto post_load_time = std::chrono::steady_clock::now();
             if (window_) {
                 window_->MakeCurrent();
             }
             OhosInputHub::GetInstance().ReleaseTouch();
+            const auto done_time = std::chrono::steady_clock::now();
+
+            const int64_t core_exec_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(post_load_time - core_start)
+                    .count();
+            const int64_t total_emu_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(done_time - emu_start)
+                    .count();
+
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                         "LoadState completed (slot=%{public}u)", slot);
+                         "[SaveStatePerf] EmulationThread LoadState slot=%{public}u "
+                         "queue_wait=%{public}lldms async_drain=%{public}lldms "
+                         "core_load=%{public}lldms emu_total=%{public}lldms",
+                         slot, static_cast<long long>(queue_wait_ms),
+                         static_cast<long long>(async_drain_ms),
+                         static_cast<long long>(core_exec_ms),
+                         static_cast<long long>(total_emu_ms));
             complete_task({true, SaveStateErrorCode::Success,
                            "已读取槽位 " + std::to_string(slot)});
         }
@@ -1172,6 +1279,12 @@ bool CoreRunner::DeleteSaveState(int32_t slot) {
     std::scoped_lock lock(control_mutex_);
     if (!session_loaded_.load(std::memory_order_acquire)) {
         return false;
+    }
+    {
+        std::scoped_lock plock(pause_mutex_);
+        if (!pending_savestate_.completed || pending_savestate_.in_progress) {
+            return false;
+        }
     }
     const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
     const std::string path = BuildSaveStatePath(tid, static_cast<uint32_t>(slot));
@@ -1276,7 +1389,8 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
         active_title_id_.store(0, std::memory_order_release);
         {
             std::scoped_lock plock(pause_mutex_);
-            CancelPendingSaveStateLocked("模拟线程已退出，即时存档任务已取消");
+            CancelPendingSaveStateLocked("模拟线程已退出，即时存档任务已取消",
+                                         /*force_in_progress=*/true);
         }
         AudioCore::OHAudioSink::SetGlobalPaused(true);
         OhosInputHub::GetInstance().ResetAllInputs();
@@ -1523,12 +1637,11 @@ RuntimeStats CoreRunner::GetRuntimeStats() const {
     out.emulation_speed = emulation_speed_.load(std::memory_order_relaxed);
     out.total_frames = total_frames_.load(std::memory_order_relaxed);
 
-    {
-        std::scoped_lock surf_lock(surface_mutex_);
-        out.surface_ready = (native_window_ != nullptr);
-        out.surface_width = surface_width_;
-        out.surface_height = surface_height_;
-    }
+    // Read lock-free atomic surface cache so 500ms UI polling never blocks on surface_mutex_
+    // while EmulationThread holds it during LoadState.
+    out.surface_ready = cached_surface_ready_.load(std::memory_order_acquire);
+    out.surface_width = cached_surface_width_.load(std::memory_order_acquire);
+    out.surface_height = cached_surface_height_.load(std::memory_order_acquire);
     {
         std::scoped_lock state_lock(state_mutex_);
         out.status_text = status_text_;
