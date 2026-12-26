@@ -791,9 +791,9 @@ struct Index {
         })
 
         Button({ type: ButtonType.Circle }) {
-          Text('⚙')
-            .fontSize(18)
-            .fontColor($r('app.color.azahar_text_primary'))
+          SymbolGlyph($r('sys.symbol.gearshape'))
+            .fontSize(20)
+            .fontColor([$r('app.color.azahar_text_primary')])
         }
         .width(38)
         .height(38)

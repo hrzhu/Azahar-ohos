@@ -1385,10 +1385,10 @@ struct EmulationPage {
           }
 
           Button({ type: ButtonType.Circle }) {
-            Text('☰')
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#F2FFFFFF')
+            SymbolGlyph($r('sys.symbol.gearshape'))
+              .fontSize(19)
+              .fontColor(['#F2FFFFFF'])
+              .focusable(false)
           }
           .width(36)
           .height(36)
