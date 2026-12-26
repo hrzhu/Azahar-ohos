@@ -8,7 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 const DOMAIN = 0xD001;
 const TAG = 'AzaharStore';
 
-const PREFS_NAME: string = 'azahar_game_library';
+const PREFS_NAME: string = 'surong_game_library';
 const KEY_ENTRIES_JSON: string = 'entries_v1';
 const KEY_SORT_MODE: string = 'sort_mode_v1';
 

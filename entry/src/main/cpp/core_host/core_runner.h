@@ -96,13 +96,13 @@ class CoreRunner {
 public:
     static CoreRunner& GetInstance();
 
-    /// Initializes sandbox directories (<filesDir>/azahar/{sdmc,nand,sysdata,config,shaders,states}
+    /// Initializes sandbox directories (<filesDir>/surong/{sdmc,nand,sysdata,config,shaders,states}
     /// and <filesDir>/roms), starts Common::Log, extracts rawfile/test.3dsx if bundled, and returns
     /// a default test ROM path.
     std::string InitializeEnvironment(const std::string& files_dir,
                                       NativeResourceManager* res_mgr = nullptr);
 
-    /// Returns resolved paths for userDir (<filesDir>/azahar/), sdmcDir, and nandDir.
+    /// Returns resolved paths for userDir (<filesDir>/surong/), sdmcDir, and nandDir.
     SaveDirectories GetSaveDirectories() const;
 
     /// Scans <filesDir>/roms for any .3ds/.cci/.cxi/.3dsx file or falls back to test.3dsx.

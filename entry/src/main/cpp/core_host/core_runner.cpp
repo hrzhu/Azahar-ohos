@@ -170,7 +170,7 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
         if (!files_dir_.empty() && files_dir_.back() == '/') {
             files_dir_.pop_back();
         }
-        user_dir_ = files_dir_ + "/azahar/";
+        user_dir_ = files_dir_ + "/surong/";
         roms_dir_ = files_dir_ + "/roms/";
         user_dir_local = user_dir_;
         roms_dir_local = roms_dir_;
@@ -189,7 +189,7 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
             env_initialized_ = true;
         }
 
-        // Pre-create sdmc/, nand/, sysdata/, config/, shaders/, states/ under <filesDir>/azahar/
+        // Pre-create sdmc/, nand/, sysdata/, config/, shaders/, states/ under <filesDir>/surong/
         // so native 3DS game saves & system archives always flush cleanly into the app sandbox.
         (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
         (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::NANDDir));

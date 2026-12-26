@@ -15,7 +15,7 @@ import {
 const DOMAIN = 0xD001;
 const TAG = 'AzaharControlPrefs';
 
-const PREFS_NAME: string = 'azahar_control_preferences';
+const PREFS_NAME: string = 'surong_control_preferences';
 const KEY_CONFIG_JSON: string = 'control_prefs_v1';
 
 export const VIRTUAL_PAD_OPACITY_MIN: number = 0.25;

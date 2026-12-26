@@ -55,12 +55,12 @@ function stripTrailingSlash(path: string): string {
 
 function formatShortSandboxPath(fullPath: string, fallbackSubdir: string): string {
   const clean: string = stripTrailingSlash(fullPath);
-  const marker: string = '/files/azahar';
+  const marker: string = '/files/surong';
   const idx: number = clean.indexOf(marker);
   if (idx >= 0) {
     return `应用沙箱${clean.substring(idx)}`;
   }
-  return `应用沙箱/files/azahar/${fallbackSubdir}`;
+  return `应用沙箱/files/surong/${fallbackSubdir}`;
 }
 
 function walkDirectoryStats(dirPath: string, acc: DirStatsAccumulator): void {
@@ -174,7 +174,7 @@ function buildBackupZipFileName(): string {
   const hh: string = padTwo(now.getHours());
   const mm: string = padTwo(now.getMinutes());
   const ss: string = padTwo(now.getSeconds());
-  return `azahar_saves_${y}${m}${d}_${hh}${mm}${ss}.zip`;
+  return `surong_saves_${y}${m}${d}_${hh}${mm}${ss}.zip`;
 }
 
 function safeUnlink(filePath: string): void {

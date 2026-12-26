@@ -97,7 +97,7 @@ class EmulationSurfaceController extends XComponentController {
 @Entry
 @Component
 struct EmulationPage {
-  @State gameTitle: string = 'Azahar';
+  @State gameTitle: string = '素荣';
   @State activeBackend: number = GraphicsBackendValue.VULKAN;
   @State runnerState: number = EmulationStateValue.IDLE;
   @State isMuted: boolean = false;
@@ -276,7 +276,7 @@ struct EmulationPage {
         this.gameId = params.gameId ?? '';
         this.romUri = params.uri ?? '';
         this.romFileName = params.fileName ?? '';
-        this.gameTitle = params.title !== undefined && params.title.length > 0 ? params.title : 'Azahar';
+        this.gameTitle = params.title !== undefined && params.title.length > 0 ? params.title : '素荣';
         this.isSandbox = params.isSandbox === true;
         this.uriAuthPersisted = params.uriAuthPersisted === true;
       }

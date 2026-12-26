@@ -35,7 +35,7 @@ function formatSlotTimestamp(timestampMs: number): string {
 
 @Component
 export struct InGameMenu {
-  @Prop gameTitle: string = 'Azahar';
+  @Prop gameTitle: string = '素荣';
   @Prop isLandscape: boolean = false;
   @Prop isPaused: boolean = true;
   @Prop isActiveSession: boolean = false;

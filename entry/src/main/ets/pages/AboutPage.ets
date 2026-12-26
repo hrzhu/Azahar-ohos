@@ -193,9 +193,9 @@ struct AboutPage {
               .height(72)
               .borderRadius(18)
               .objectFit(ImageFit.Cover)
-              .accessibilityText('Azahar 应用图标')
+              .accessibilityText('素荣 应用图标')
 
-            Text('Azahar')
+            Text('素荣')
               .fontSize(22)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.azahar_text_primary'))
@@ -302,7 +302,7 @@ struct AboutPage {
               }
               .width('100%')
 
-              Text('衍生项目说明：Azahar for HarmonyOS NEXT（包名 com.hachi.azahar_ohos）作为 GPLv3+ 衍生移植工程，按协议要求在公开发布版本时同步提供完整对应源码。')
+              Text('衍生项目说明：素荣（包名 com.hachi.surong）是基于上游 Azahar 开源项目的非官方 HarmonyOS NEXT 移植版本，与上游官方团队无隶属关系；作为 GPLv3+ 衍生工程，按协议要求在公开发布版本时同步提供完整对应源码。')
                 .fontSize(12)
                 .lineHeight(18)
                 .fontColor($r('app.color.azahar_text_secondary'))

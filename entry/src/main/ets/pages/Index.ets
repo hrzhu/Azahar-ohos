@@ -755,7 +755,7 @@ struct Index {
       // Top Title & Primary Action Bar
       Row({ space: 12 }) {
         Column({ space: 2 }) {
-          Text('Azahar')
+          Text('素荣')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.azahar_text_primary'))

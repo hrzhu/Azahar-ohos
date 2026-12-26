@@ -943,7 +943,7 @@ struct SettingsPage {
 
             Row({ space: 12 }) {
               Column({ space: 3 }) {
-                Text('关于 Azahar')
+                Text('关于素荣')
                   .fontSize(15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.azahar_text_primary'))
