@@ -36,6 +36,7 @@
 | 2026-12-27 | v1.0.12 | 主界面与关于页体验精简：主界面「应用」Tab 右下角默认开启 `+` 悬浮按钮（FAB）快捷导入 ROM；底部「选项」Tab 移除与设置页重复的「主题」与「存档与用户数据」两项；去除面向用户文案中的“复刻 Android”表述；「关于」页仓库指向衍生工程 `https://github.com/hrzhu/Azahar-ohos`，隐藏明文网址并改为「查看代码」按钮通过系统 `openLink` 交由系统浏览器打开（应用自身仍零 `INTERNET` 权限） | `docs(prd): 更新主界面 FAB、选项页精简与关于页查看代码外链交互（v1.0.12）` |
 | 2026-12-27 | v1.0.13 | 图形高级开关透出与模拟页 HUD 精简：通过 N-API 与设置页向用户暴露「启用 SPIR-V 着色器」「禁用 SPIR-V 优化器」「磁盘着色器缓存」三项开关（默认均开启，下次启动/重启生效）；移除游戏运行界面的右上角设置按钮（统一通过系统侧滑返回呼出左侧抽屉菜单）；将性能浮窗移至右上角并精简为仅显示 `VK`/`GL` 与实时 FPS（去除百分比） | `docs(prd): 暴露 SPIR-V 与磁盘着色器缓存设置并精简模拟页右上角 HUD（v1.0.13）` |
 | 2026-12-27 | v1.0.14 | 虚拟手柄视觉回退：按真机手感偏好，将虚拟手柄浮层恢复为原有的半透明深色玻璃圆键/十字键与彩色 ABXY 描边风格，保留其余 Material 3 页面与左侧抽屉菜单 | `docs(prd): 虚拟手柄恢复半透明深色玻璃风格（v1.0.14）` |
+| 2026-12-27 | v1.0.15 | 新增 `.cia` / `.zcia` / `.bcia` 安装包导入、安装与卸载功能：复用现有「+」入口与「选项 → 添加应用」（同步补充 `.cia` 文案），多选按后缀自动分流；扩展 `third_party/azahar` 的 `fd://` 白名单并接入 `Service::AM::InstallCIA` / `CheckCIAToInstall` / `UninstallProgram` 及异步 N-API 进度回调；新增 `CiaInstallSheet` 四阶段弹窗（加密与格式校验、1.1× 空间预检、亮屏真实进度、结果明细），支持游戏本体/试玩入库及更新补丁/DLC 安装生效；启动已安装 CIA 时按需校验沙箱内容（不做启动期扫描）；移除已安装 CIA 时询问「卸载并释放空间（保留存档）」或「仅移除记录」 | `docs(prd): 新增 CIA 安装包导入、安装与卸载功能规范（v1.0.15）` |
 
 ---
 
@@ -134,7 +135,7 @@
 | **设备形态** | 手机（竖屏 + 横屏，含挖孔屏/安全区适配） | 平板、折叠屏展开态专属布局、PC/2in1、手表 |
 | **CPU 核心** | Azahar `2127.1.1` + **FastInterp**（无 JIT） | Dynarmic JIT、`ALLOW_WRITABLE_CODE_MEMORY` ACL |
 | **网络能力** | **纯离线单机**，零网络权限、零账号体系 | 联机大厅、局域网/在线房间、自动更新、遥测、Discord RPC、云存档 |
-| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx`（Azahar `2127.1.1` 上游已原生恢复 `.3ds` 识别） | 内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
+| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx`（原位置直读，Azahar `2127.1.1` 上游已原生恢复 `.3ds` 识别），以及未加密 `.cia` / `.zcia` / `.bcia` 安装包（支持游戏本体/试玩、更新补丁与 DLC 安装至内置虚拟 SD 卡 / NAND） | 加密 ROM/CIA、内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
 | **图形渲染** | Vulkan（默认）与 OpenGL ES 3.2 双后端切换、1x / 2x 内部分辨率 | 自定义后处理着色器包管理、高倍率超分（3x+ 暂不作为宣传保证项）、纹理包替换 |
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
@@ -147,7 +148,7 @@
 
 ### 5.1 分层架构
 - **ArkTS / ArkUI 层（Stage 模型）**：负责应用生命周期、游戏库展示与管理、`DocumentViewPicker` 授权与 URI 持久化、模拟页面 `XComponent` 容器、虚拟手柄浮层、游戏内悬浮菜单、独立设置页（含存档打包导出）与「关于」页。
-- **N-API 胶水层（`libentry.so`）**：作为 ArkTS 与 C++ 核心之间的唯一通信边界，暴露精简、类型安全的异步/同步控制接口（加载 ROM `fd`、启停/暂停/重置模拟线程、存取即时存档、输入事件注入、图形后端/分辨率/布局配置、FPS 采样回调）。
+- **N-API 胶水层（`libentry.so`）**：作为 ArkTS 与 C++ 核心之间的唯一通信边界，暴露精简、类型安全的异步/同步控制接口（加载 ROM `fd`、CIA 头部解析/异步安装进度/卸载、启停/暂停/重置模拟线程、存取即时存档、输入事件注入、图形后端/分辨率/布局配置、FPS 采样回调）。
 - **C++ 核心层（`third_party/azahar` Submodule）**：锁定 `2127.1.1`，通过 CMake 覆写关闭桌面前端（Qt/SDL2）、测试、联网（Web Service/Dedicated Room/Discord RPC）、第三方音频（Cubeb/OpenAL/libusb）和 Dynarmic JIT；在独立的模拟工作线程运行主循环，与 UI 主线程严格解耦。
 - **鸿蒙原生平台适配模块**：
   - `ohos_window`：封装 `OHNativeWindow*`，实现 `Frontend::EmuWindow` 接口，对接 `VK_OHOS_surface`（Vulkan）和 EGL（GLES 3.2）。
@@ -170,16 +171,16 @@ azahar-ohos/
         ├── cpp/
         │   ├── CMakeLists.txt        # 顶层裁剪开关 + C++20 + musl 适配 + 引入 submodule
         │   ├── napi_init.cpp         # N-API 桥接入口
-        │   ├── core_host/            # 模拟线程调度、OHNativeWindow/EmuWindow 适配
+        │   ├── core_host/            # 模拟线程调度、OHNativeWindow/EmuWindow 适配、ROM 解析与 CIA 安装器
         │   ├── audio/                # OHAudio Sink 实现
         │   ├── input/                # 虚拟输入、触摸映射与 Game Controller Kit 适配
         │   └── types/libentry/       # Index.d.ts 类型声明（绑定 libentry.so）
         └── ets/
             ├── entryability/         # 沙箱目录初始化、横竖屏与沉浸式控制
             ├── pages/                # Index（游戏库）、EmulationPage、SettingsPage、AboutPage
-            ├── components/           # VirtualPad、InGameMenu、FpsOverlay
+            ├── components/           # VirtualPad、InGameMenu、FpsOverlay、CiaInstallSheet 等
             ├── store/                # 游戏记录与设置持久化（Preferences）
-            └── utils/                # ROM 选择与 fd 管理、存档导出工具、安全区工具
+            └── utils/                # ROM 选择与 fd 管理、CIA 安装流、存档导出工具、安全区工具
 ```
 
 ### 5.3 CMake 裁剪与编译基线
@@ -193,12 +194,18 @@ azahar-ohos/
 ## 6. 功能需求详述
 
 ### FR-01 游戏库与本地文件管理
-1. **ROM 导入**：通过系统 `DocumentViewPicker` 选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件；启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
-   - **API 20 URI 权限持久化策略（静默权限 + 能力检测降级）**：经真机实测（HarmonyOS 7.0.0 / API 26，兼容 API 20 基线），在 `module.json5` 中仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（`system_grant`，无运行时弹窗，不赋予任意目录读写权）后，`canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 返回 `true`，杀进程冷启动后 `fileShare.activatePermission` 返回 `code=0`，可直接免重定位打开外置 ROM（如 `ALBW.3ds`）。
-     - 代码中必须对所有 `fileShare.checkPersistentPermission` / `persistPermission` / `activatePermission` / `revokePermission` / `deactivatePermission` 调用加 `canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 系统能力保护。
-     - 若个别 API 20 机型不支持该能力（返回 `false` 或抛 `801`）、或原文件被移动/删除/权限被回收导致 `fs.openSync` 失败，仍保留完整优雅降级逻辑：标记 `uriInvalid = true` 并引导用户一键「重新定位」或「移除记录」。
-2. **元数据解析与展示**：从 ROM 头部提取应用图标（如有；缺失时使用 `no_icon.png` 占位图）、游戏名称、发行商与区域（`regions`，并对存量已索引记录支持后台自动回填）；主列表采用 Android 风格 `1vp` 描边卡片展示跑马灯单行标题、发行商与区域，长按呼出 Material 3 游戏详情底栏查看 Title ID、文件名、体积与执行游玩/重新定位/移除记录等操作；若原文件授权失效则给予清晰状态提示。
-3. **三栏导航与列表管理**：采用三栏底部导航（`应用` / `搜索` / `选项`，仅选中项显示胶囊背景与标签）：`应用` 页支持下拉刷新、点击直启及右下角默认开启的 `+` 悬浮导入按钮（FAB，空列表时居中提供一键导入引导）；`搜索` 页提供胶囊搜索框与最近游玩/最近添加/名称排序筛选；`选项` 页顶部展示「素荣」独立图标并提供设置、添加应用与关于页入口（主题配色与存档数据管理统一收口于设置页）。移除记录**仅删除列表引用，不删除用户磁盘原文件**。
+1. **ROM 导入与 CIA 安装**：通过系统 `DocumentViewPicker` 统一选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件或 `.cia` / `.zcia` / `.bcia` 安装包，多选时按扩展名自动分流：
+   - **普通 ROM（`.3ds` / `.cci` / `.cxi` / `.3dsx`）**：启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
+     - **API 20 URI 权限持久化策略（静默权限 + 能力检测降级）**：经真机实测（HarmonyOS 7.0.0 / API 26，兼容 API 20 基线），在 `module.json5` 中仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（`system_grant`，无运行时弹窗，不赋予任意目录读写权）后，`canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 返回 `true`，杀进程冷启动后 `fileShare.activatePermission` 返回 `code=0`，可直接免重定位打开外置 ROM（如 `ALBW.3ds`）。
+       - 代码中必须对所有 `fileShare.checkPersistentPermission` / `persistPermission` / `activatePermission` / `revokePermission` / `deactivatePermission` 调用加 `canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 系统能力保护。
+       - 若个别 API 20 机型不支持该能力（返回 `false` 或抛 `801`）、或原文件被移动/删除/权限被回收导致 `fs.openSync` 失败，仍保留完整优雅降级逻辑：标记 `uriInvalid = true` 并引导用户一键「重新定位」或「移除记录」。
+   - **CIA 安装包（`.cia` / `.zcia` / `.bcia`，`v1.0.15` 新增）**：
+     - **统一入口**：复用主界面右下角「+」按钮、空列表导入按钮与「选项 → 添加应用」（同步在文案中明确包含 `.cia` 安装包说明），不新增独立入口。
+     - **零拷贝校验与空间预检**：扩展 `third_party/azahar` 的 OHOS `fd://` 白名单支持 `.cia`/`.zcia`/`.bcia`，直接读取 picker 句柄执行 `inspectCia`（覆盖单包、压缩 ZCIA 与 `.bcia` 合集包内各 NCCH 加密检测），提取 Title ID、类型（游戏本体/试玩、更新补丁、DLC、其他）、版本、安装后占用体积与 SMDH 图标；通过 `statfs.getFreeSize`（`@since 9`）校验设备剩余空间不少于所需空间的 `1.1×`，不足或已加密时明确拦截并提示原因。
+     - **异步安装与真实进度**：确认后通过 `CiaInstallSheet`（解析中 → 确认 → 安装中 → 结果明细四阶段）调用异步 N-API `installCia`（`Service::AM::InstallCIA` + 节流 `napi_threadsafe_function` 进度回调）写入内置虚拟 SD 卡 / NAND；安装期间保持屏幕常亮、拦截返回键与下拉误关，并与模拟线程严格互斥（模拟运行中拒绝安装，安装中禁止启动模拟）。
+     - **分类入库与启动按需校验**：游戏本体（`00040000`）与试玩（`00040002`）安装后自动解析 `.app` 路径与元数据并加入应用列表（`GameEntry.installedTitleId`，同 Title ID 重装自动覆盖更新）；更新补丁（`0004000E`）与 DLC（`0004008C`）安装后在结果页提示启动对应游戏本体时自动生效。不做应用启动期扫描，仅在点击启动已安装 CIA 时按需校验沙箱 `.app` 是否存在（内容文件名变化自动重定位，缺失则弹窗提示重装或移除记录）。
+2. **元数据解析与展示**：从 ROM 头部或已安装 `.app` 提取应用图标（如有；缺失时使用 `no_icon.png` 占位图）、游戏名称、发行商与区域（`regions`，并对存量已索引记录支持后台自动回填）；主列表采用 Android 风格 `1vp` 描边卡片展示跑马灯单行标题、发行商与区域，长按呼出 Material 3 游戏详情底栏查看 Title ID、文件名、体积（已安装 CIA 标注 `CIA（已安装）` 并隐藏「重新定位」按钮）与执行游玩/重新定位/移除或卸载等操作；若原文件授权失效或已安装内容缺失则给予清晰状态提示。
+3. **三栏导航与列表管理**：采用三栏底部导航（`应用` / `搜索` / `选项`，仅选中项显示胶囊背景与标签）：`应用` 页支持下拉刷新、点击直启及右下角默认开启的 `+` 悬浮导入按钮（FAB，空列表时居中提供一键导入引导）；`搜索` 页提供胶囊搜索框与最近游玩/最近添加/名称排序筛选；`选项` 页顶部展示「素荣」独立图标并提供设置、添加应用（支持直读 ROM 与安装 `.cia`）与关于页入口（主题配色与存档数据管理统一收口于设置页）。移除普通 ROM 记录**仅删除列表引用，不删除用户磁盘原文件**；移除已安装 CIA 时弹出三选项对话框，询问用户选择**「卸载并释放空间」**（调用 `UninstallProgram` 清理应用及其关联更新/DLC 的 `content/` 目录，**保留 `data/` 游戏存档**）或**「仅移除记录」**（保留已安装内容与存档）。
 4. **存档管理**：支持查看与通过系统选择器导出应用沙箱内的游戏存档目录（`sdmc/`、`nand/`）。
 5. **空状态引导**：参考 HarmonyOS-Design 空状态规范，仅提示用户点击导入本地合法备份文件，**严禁内置任何第三方 ROM 下载站链接或获取指引**。
 
@@ -336,7 +343,7 @@ azahar-ohos/
 
 - [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `debug` 为 `false`、`minAPIVersion` 为 API 20（`60000020`），`requestPermissions` **有且仅有 2 项**静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST` 与 `ohos.permission.VIBRATE`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限。
 - [ ] **离线冷启动与隐私合规**：清空应用数据后开启**飞行模式**冷启动，确认直接进入游戏库空状态且无联网报错；进入「设置 → 关于与合规」，确认离线单机说明、动态版本号、Azahar `2127.1.1` 与 GPLv3+ 开源声明完整可读（且不拉起外部浏览器）；确认华为 AGC 控制台已配置标准托管隐私政策声明。
-- [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及沙箱存档 `.zip` 导出至系统「文件管理」。
-- [ ] **文件与异常健壮性**：验证导入损坏文件、取消文件选择器、原 ROM 文件被移走后再点击启动、无存档时点击导出及清空游戏库索引等边界场景，均给出友好中文提示且不崩溃。
+- [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入与 `.cia` 安装（含游戏本体、更新补丁/DLC，验证实时进度、自动入库及移除时选择卸载释放空间且保留游戏存档）、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及沙箱存档 `.zip` 导出至系统「文件管理」。
+- [ ] **文件与异常健壮性**：验证导入损坏文件、加密 ROM/CIA、剩余空间不足时安装 CIA、取消文件选择器、原 ROM 文件被移走或已安装 CIA 内容缺失后再点击启动、无存档时点击导出及清空游戏库索引等边界场景，均给出友好中文提示且不崩溃。
 - [ ] **品牌与非官方移植合规核查**：确认应用名（`素荣`）、包名（`com.hachi.surong`）、桌面图标与名称、首页/设置/菜单文案及导出存档文件名（`surong_saves_*.zip`）均不含 `Azahar` 品牌词且图标不与上游官方 Logo 混淆；「关于」页清晰声明非官方衍生移植属性并完整保留 GPLv3+ 上游署名与仓库地址。
 - [ ] **合规素材与二进制核查**：确认应用内不含任何商业 ROM/BIOS/密钥、联网请求及外部下载链接；`libentry.so` 零 `RWE` 段且 `DT_NEEDED` 100% 兼容 API 20；商店截屏素材全部来自开源 Homebrew。
