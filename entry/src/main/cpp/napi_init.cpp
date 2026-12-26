@@ -463,6 +463,72 @@ napi_value GetFrameLimitEnabled(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetFrameLimitEnabled());
 }
 
+// setSpirvShaderGen(enabled: boolean): void
+napi_value SetSpirvShaderGen(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setSpirvShaderGen requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetSpirvShaderGen(enabled);
+    return MakeUndefined(env);
+}
+
+// getSpirvShaderGen(): boolean
+napi_value GetSpirvShaderGen(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetSpirvShaderGen());
+}
+
+// setDisableSpirvOptimizer(enabled: boolean): void
+napi_value SetDisableSpirvOptimizer(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setDisableSpirvOptimizer requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetDisableSpirvOptimizer(enabled);
+    return MakeUndefined(env);
+}
+
+// getDisableSpirvOptimizer(): boolean
+napi_value GetDisableSpirvOptimizer(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetDisableSpirvOptimizer());
+}
+
+// setUseDiskShaderCache(enabled: boolean): void
+napi_value SetUseDiskShaderCache(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setUseDiskShaderCache requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetUseDiskShaderCache(enabled);
+    return MakeUndefined(env);
+}
+
+// getUseDiskShaderCache(): boolean
+napi_value GetUseDiskShaderCache(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetUseDiskShaderCache());
+}
+
 // setAudioPaused(paused: boolean): void
 napi_value SetAudioPaused(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -1056,6 +1122,18 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setFrameLimitEnabled", nullptr, SetFrameLimitEnabled, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"getFrameLimitEnabled", nullptr, GetFrameLimitEnabled, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setSpirvShaderGen", nullptr, SetSpirvShaderGen, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getSpirvShaderGen", nullptr, GetSpirvShaderGen, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setDisableSpirvOptimizer", nullptr, SetDisableSpirvOptimizer, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getDisableSpirvOptimizer", nullptr, GetDisableSpirvOptimizer, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setUseDiskShaderCache", nullptr, SetUseDiskShaderCache, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getUseDiskShaderCache", nullptr, GetUseDiskShaderCache, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},

@@ -257,6 +257,17 @@ export const getResolutionFactor: () => number;
 export const setFrameLimitEnabled: (enabled: boolean) => void;
 export const getFrameLimitEnabled: () => boolean;
 
+/**
+ * SPIR-V shader generation, optimizer bypass, and disk shader cache toggles.
+ * All default true; apply on the next start/restart.
+ */
+export const setSpirvShaderGen: (enabled: boolean) => void;
+export const getSpirvShaderGen: () => boolean;
+export const setDisableSpirvOptimizer: (enabled: boolean) => void;
+export const getDisableSpirvOptimizer: () => boolean;
+export const setUseDiskShaderCache: (enabled: boolean) => void;
+export const getUseDiskShaderCache: () => boolean;
+
 export const setButtonState: (button: number, pressed: boolean) => void;
 export const setAnalogState: (analog: number, x: number, y: number) => void;
 export const setMicBlowing: (active: boolean) => void;

@@ -32,6 +32,9 @@ export interface ControlPreferences {
   graphicsBackend: number;
   resolutionFactor: number;
   frameLimitEnabled: boolean;
+  spirvShaderGen: boolean;
+  disableSpirvOptimizer: boolean;
+  useDiskShaderCache: boolean;
   // Vulkan-only, applied by C++ at next Start/Restart. Default OFF (v1.0.8) for on-device A/B checks.
   asyncShaderCompilation: boolean;
   showFpsOverlay: boolean;
@@ -86,6 +89,9 @@ function createDefaultPreferences(): ControlPreferences {
     graphicsBackend: GraphicsBackendValue.VULKAN,
     resolutionFactor: ResolutionFactorValue.NATIVE_1X,
     frameLimitEnabled: true,
+    spirvShaderGen: true,
+    disableSpirvOptimizer: true,
+    useDiskShaderCache: true,
     asyncShaderCompilation: false,
     showFpsOverlay: true,
     audioEnabled: true,
@@ -130,6 +136,9 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
       ? sanitizeResolutionFactor(raw.resolutionFactor)
       : def.resolutionFactor,
     frameLimitEnabled: raw.frameLimitEnabled !== false,
+    spirvShaderGen: raw.spirvShaderGen !== false,
+    disableSpirvOptimizer: raw.disableSpirvOptimizer !== false,
+    useDiskShaderCache: raw.useDiskShaderCache !== false,
     asyncShaderCompilation: raw.asyncShaderCompilation === true,
     showFpsOverlay: raw.showFpsOverlay !== false,
     audioEnabled: raw.audioEnabled !== false,
@@ -197,6 +206,9 @@ export class ControlPreferencesStore {
       graphicsBackend: this.config.graphicsBackend,
       resolutionFactor: this.config.resolutionFactor,
       frameLimitEnabled: this.config.frameLimitEnabled,
+      spirvShaderGen: this.config.spirvShaderGen,
+      disableSpirvOptimizer: this.config.disableSpirvOptimizer,
+      useDiskShaderCache: this.config.useDiskShaderCache,
       asyncShaderCompilation: this.config.asyncShaderCompilation,
       showFpsOverlay: this.config.showFpsOverlay,
       audioEnabled: this.config.audioEnabled,
@@ -237,6 +249,24 @@ export class ControlPreferencesStore {
 
   async setFrameLimitEnabled(enabled: boolean): Promise<ControlPreferences> {
     this.config.frameLimitEnabled = enabled;
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setSpirvShaderGen(enabled: boolean): Promise<ControlPreferences> {
+    this.config.spirvShaderGen = enabled;
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setDisableSpirvOptimizer(enabled: boolean): Promise<ControlPreferences> {
+    this.config.disableSpirvOptimizer = enabled;
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setUseDiskShaderCache(enabled: boolean): Promise<ControlPreferences> {
+    this.config.useDiskShaderCache = enabled;
     await this.persist();
     return this.getSnapshot();
   }
@@ -320,6 +350,9 @@ export class ControlPreferencesStore {
       }
       azaharNapi.setResolutionFactor(this.config.resolutionFactor);
       azaharNapi.setFrameLimitEnabled(this.config.frameLimitEnabled);
+      azaharNapi.setSpirvShaderGen(this.config.spirvShaderGen);
+      azaharNapi.setDisableSpirvOptimizer(this.config.disableSpirvOptimizer);
+      azaharNapi.setUseDiskShaderCache(this.config.useDiskShaderCache);
       azaharNapi.setAsyncShaderCompilation(this.config.asyncShaderCompilation);
       azaharNapi.setAudioMuted(!this.config.audioEnabled);
       hilog.info(DOMAIN, TAG,

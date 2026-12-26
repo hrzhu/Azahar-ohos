@@ -468,6 +468,39 @@ bool CoreRunner::GetFrameLimitEnabled() const {
     return frame_limit_enabled_.load(std::memory_order_acquire);
 }
 
+void CoreRunner::SetSpirvShaderGen(bool enabled) {
+    spirv_shader_gen_.store(enabled, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "SPIR-V shader generation set to %{public}d (applies on next start)",
+                 enabled ? 1 : 0);
+}
+
+bool CoreRunner::GetSpirvShaderGen() const {
+    return spirv_shader_gen_.load(std::memory_order_acquire);
+}
+
+void CoreRunner::SetDisableSpirvOptimizer(bool enabled) {
+    disable_spirv_optimizer_.store(enabled, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Disable SPIR-V optimizer set to %{public}d (applies on next start)",
+                 enabled ? 1 : 0);
+}
+
+bool CoreRunner::GetDisableSpirvOptimizer() const {
+    return disable_spirv_optimizer_.load(std::memory_order_acquire);
+}
+
+void CoreRunner::SetUseDiskShaderCache(bool enabled) {
+    use_disk_shader_cache_.store(enabled, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Disk shader cache set to %{public}d (applies on next start)",
+                 enabled ? 1 : 0);
+}
+
+bool CoreRunner::GetUseDiskShaderCache() const {
+    return use_disk_shader_cache_.load(std::memory_order_acquire);
+}
+
 void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     // 1. Strict Redline: Zero JIT / FastInterp only (preserves W^X memory protection)
     Settings::values.use_cpu_jit.SetValue(false);
@@ -517,8 +550,9 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.resolution_factor.SetValue(static_cast<u32>(res_factor));
     Settings::values.use_hw_shader.SetValue(true);
     Settings::values.shaders_accurate_mul.SetValue(true);
-    Settings::values.spirv_shader_gen.SetValue(true);
-    Settings::values.disable_spirv_optimizer.SetValue(true);
+    Settings::values.spirv_shader_gen.SetValue(spirv_shader_gen_.load(std::memory_order_acquire));
+    Settings::values.disable_spirv_optimizer.SetValue(
+        disable_spirv_optimizer_.load(std::memory_order_acquire));
     // Async shader compilation (v1.0.8). Upstream RasterizerVulkan latches this value once in its
     // constructor (vk_rasterizer.cpp: async_shaders{...GetValue()}), so a change only takes effect
     // on the next Start/Restart. Default is OFF for A/B verification on device. The OpenGL ES
@@ -528,7 +562,8 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
                                async_shader_compilation_.load(std::memory_order_acquire);
     Settings::values.async_shader_compilation.SetValue(async_shaders);
     Settings::values.async_presentation.SetValue(true);
-    Settings::values.use_disk_shader_cache.SetValue(true);
+    Settings::values.use_disk_shader_cache.SetValue(
+        use_disk_shader_cache_.load(std::memory_order_acquire));
     Settings::values.use_vsync.SetValue(false);
     const bool frame_limit = frame_limit_enabled_.load(std::memory_order_acquire);
     Settings::values.frame_limit.SetValue(frame_limit ? 100.0 : 0.0);

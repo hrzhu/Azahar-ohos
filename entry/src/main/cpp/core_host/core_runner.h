@@ -141,6 +141,15 @@ public:
     void SetFrameLimitEnabled(bool enabled);
     bool GetFrameLimitEnabled() const;
 
+    /// SPIR-V shader generation, SPIR-V optimizer bypass & disk shader cache toggles.
+    /// Default ON; applied by ApplyCoreSettings() at the next Start/Restart.
+    void SetSpirvShaderGen(bool enabled);
+    bool GetSpirvShaderGen() const;
+    void SetDisableSpirvOptimizer(bool enabled);
+    bool GetDisableSpirvOptimizer() const;
+    void SetUseDiskShaderCache(bool enabled);
+    bool GetUseDiskShaderCache() const;
+
     /// Emulation lifecycle controls (thread-safe)
     bool Start(const std::string& rom_path);
     LaunchResult StartWithPath(const std::string& rom_path);
@@ -272,6 +281,9 @@ private:
     std::atomic<bool> async_shader_compilation_{false};
     std::atomic<int32_t> resolution_factor_{1};
     std::atomic<bool> frame_limit_enabled_{true};
+    std::atomic<bool> spirv_shader_gen_{true};
+    std::atomic<bool> disable_spirv_optimizer_{true};
+    std::atomic<bool> use_disk_shader_cache_{true};
     std::atomic<RunnerState> state_{RunnerState::Idle};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> present_stop_{false};
