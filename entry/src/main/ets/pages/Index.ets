@@ -5,6 +5,7 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import azaharNapi from 'libentry.so';
 import {
   GameEntry,
   GameLibraryStore,
@@ -23,19 +24,34 @@ import {
   backfillMissingRegions,
   deleteIconCacheFile,
   ImportSummary,
-  importRomsWithPicker,
+  importRomUris,
   listSandboxTestRoms,
   openRomReadOnlyFd,
   OpenRomFdResult,
+  pickRomUris,
   RelinkRomResult,
   relinkRomWithPicker,
   SandboxRomItem,
   tryRevokeReadPermission
 } from '../utils/RomManager';
-import { formatFileSize } from '../utils/RomFormatUtil';
+import {
+  CiaBatchInspectResult,
+  CiaBatchInstallSummary,
+  CiaInspectItem,
+  CiaInstallProgress,
+  cleanupCiaPreviewIcons,
+  inspectCiaUris,
+  installCiaBatch
+} from '../utils/CiaInstaller';
+import {
+  extractFileNameFromUri,
+  formatFileSize,
+  isCiaFileName
+} from '../utils/RomFormatUtil';
 import { LaunchErrorCodeValue } from '../utils/NativeContract';
 import { GameCard } from '../components/GameCard';
 import { GameAboutSheet } from '../components/GameAboutSheet';
+import { CiaInstallSheet, CiaSheetStage } from '../components/CiaInstallSheet';
 import { HomeOptionsView } from '../components/HomeOptionsView';
 
 const DOMAIN = 0xD001;
@@ -79,6 +95,12 @@ struct Index {
   @State showSandboxSheet: boolean = false;
   @State showAboutGameSheet: boolean = false;
   @State selectedGame: GameEntry | null = null;
+  @State showCiaSheet: boolean = false;
+  @State ciaStage: CiaSheetStage = 'inspecting';
+  @State ciaInspectResult: CiaBatchInspectResult | null = null;
+  @State ciaProgress: CiaInstallProgress | null = null;
+  @State ciaSummary: CiaBatchInstallSummary | null = null;
+  @State ciaRomNotice: string = '';
 
   @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
@@ -100,6 +122,10 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.setKeepScreenOn(false);
+    if (this.ciaInspectResult !== null) {
+      cleanupCiaPreviewIcons(this.ciaInspectResult.validItems);
+    }
     if (this.mainWindow !== null && this.avoidAreaHandler !== null) {
       try {
         this.mainWindow.off('avoidAreaChange', this.avoidAreaHandler);
@@ -119,6 +145,14 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showCiaSheet) {
+      if (this.ciaStage === 'inspecting' || this.ciaStage === 'installing') {
+        this.showToast('CIA 正在安装，请等待完成');
+        return true;
+      }
+      this.closeCiaSheet();
+      return true;
+    }
     if (this.showAboutGameSheet) {
       this.showAboutGameSheet = false;
       return true;
@@ -149,6 +183,26 @@ struct Index {
     }
     const ctx: common.UIAbilityContext | null = this.getAbilityContext();
     return ctx !== null ? ctx.cacheDir : '';
+  }
+
+  private getFilesDir(): string {
+    const stored: string | undefined = AppStorage.get<string>('azahar_files_dir');
+    if (stored !== undefined && stored.length > 0) {
+      return stored;
+    }
+    const ctx: common.UIAbilityContext | null = this.getAbilityContext();
+    return ctx !== null ? ctx.filesDir : '';
+  }
+
+  private setKeepScreenOn(on: boolean): void {
+    if (this.mainWindow === null) {
+      return;
+    }
+    try {
+      this.mainWindow.setWindowKeepScreenOn(on).catch(() => {});
+    } catch {
+      // Ignore keepScreenOn failure
+    }
   }
 
   private setupAvoidArea(): void {
@@ -291,7 +345,7 @@ struct Index {
   }
 
   private async handleImportRom(): Promise<void> {
-    if (this.isImporting) {
+    if (this.isImporting || this.showCiaSheet) {
       return;
     }
     const ctx: common.UIAbilityContext | null = this.getAbilityContext();
@@ -300,36 +354,137 @@ struct Index {
     }
     this.isImporting = true;
     try {
-      const summary: ImportSummary = await importRomsWithPicker(ctx, this.getCacheDir());
-      if (summary.cancelled) {
+      const pickedUris: string[] = await pickRomUris(ctx, true, true);
+      if (pickedUris.length === 0) {
         return;
       }
-      this.allEntries = this.store.getEntriesSnapshot();
-      this.rebuildVisibleLists();
 
-      const okTotal: number = summary.importedCount + summary.updatedCount;
-      if (summary.failedMessages.length === 0) {
-        if (summary.importedCount > 0 && summary.updatedCount > 0) {
-          this.showToast(`已添加 ${summary.importedCount} 款、更新 ${summary.updatedCount} 款应用`);
-        } else if (summary.importedCount > 0) {
-          this.showToast(`已添加 ${summary.importedCount} 款应用`);
+      const romUris: string[] = [];
+      const ciaUris: string[] = [];
+      for (let i: number = 0; i < pickedUris.length; i++) {
+        const uri: string = pickedUris[i];
+        const fileName: string = extractFileNameFromUri(uri);
+        if (isCiaFileName(fileName)) {
+          ciaUris.push(uri);
         } else {
-          this.showToast(`已更新 ${summary.updatedCount} 条应用记录`);
+          romUris.push(uri);
         }
-        if (okTotal > 0) {
-          this.activeTab = TAB_APPLICATIONS;
+      }
+
+      let romNotice: string = '';
+      if (romUris.length > 0) {
+        const summary: ImportSummary = await importRomUris(romUris, this.getCacheDir());
+        this.allEntries = this.store.getEntriesSnapshot();
+        this.rebuildVisibleLists();
+
+        const okTotal: number = summary.importedCount + summary.updatedCount;
+        if (ciaUris.length === 0) {
+          if (summary.failedMessages.length === 0) {
+            if (summary.importedCount > 0 && summary.updatedCount > 0) {
+              this.showToast(`已添加 ${summary.importedCount} 款、更新 ${summary.updatedCount} 款应用`);
+            } else if (summary.importedCount > 0) {
+              this.showToast(`已添加 ${summary.importedCount} 款应用`);
+            } else {
+              this.showToast(`已更新 ${summary.updatedCount} 条应用记录`);
+            }
+            if (okTotal > 0) {
+              this.activeTab = TAB_APPLICATIONS;
+            }
+          } else {
+            const header: string = okTotal > 0 ? `成功处理 ${okTotal} 个文件，以下文件未导入：\n\n` : '';
+            const body: string = summary.failedMessages.slice(0, 5).join('\n\n');
+            const extra: string = summary.failedMessages.length > 5
+              ? `\n\n……另有 ${summary.failedMessages.length - 5} 个文件失败`
+              : '';
+            this.showInfoDialog(okTotal > 0 ? '部分文件未导入' : '导入失败', header + body + extra);
+          }
+          return;
         }
-      } else {
-        const header: string = okTotal > 0 ? `成功处理 ${okTotal} 个文件，以下文件未导入：\n\n` : '';
-        const body: string = summary.failedMessages.slice(0, 5).join('\n\n');
-        const extra: string = summary.failedMessages.length > 5
-          ? `\n\n……另有 ${summary.failedMessages.length - 5} 个文件失败`
-          : '';
-        this.showInfoDialog(okTotal > 0 ? '部分文件未导入' : '导入失败', header + body + extra);
+
+        if (okTotal > 0 && summary.failedMessages.length === 0) {
+          romNotice = `同时选中的 ${okTotal} 款普通 ROM 已加入应用列表`;
+        } else if (okTotal > 0) {
+          romNotice = `同时选中的普通 ROM：已导入 ${okTotal} 款，${summary.failedMessages.length} 个未导入`;
+        } else if (summary.failedMessages.length > 0) {
+          romNotice = `同时选中的 ${summary.failedMessages.length} 个非 CIA 文件未能导入`;
+        }
+      }
+
+      if (ciaUris.length > 0) {
+        this.ciaInspectResult = null;
+        this.ciaProgress = null;
+        this.ciaSummary = null;
+        this.ciaRomNotice = romNotice;
+        this.ciaStage = 'inspecting';
+        this.showCiaSheet = true;
+
+        const inspectRes: CiaBatchInspectResult = await inspectCiaUris(
+          ciaUris,
+          this.getFilesDir(),
+          this.getCacheDir()
+        );
+        this.ciaInspectResult = inspectRes;
+        this.ciaStage = 'confirm';
       }
     } finally {
       this.isImporting = false;
     }
+  }
+
+  private async handleConfirmCiaInstall(): Promise<void> {
+    if (this.ciaStage !== 'confirm' || this.ciaInspectResult === null) {
+      return;
+    }
+    if (this.ciaInspectResult.validItems.length === 0 || this.ciaInspectResult.spaceInsufficient) {
+      return;
+    }
+
+    const targets: CiaInspectItem[] = this.ciaInspectResult.validItems;
+    this.ciaStage = 'installing';
+    this.ciaProgress = {
+      fileIndex: 0,
+      fileCount: targets.length,
+      fileName: targets[0].fileName,
+      displayTitle: targets[0].titles.length > 0 ? targets[0].titles[0].title : targets[0].fileName,
+      subIndex: 0,
+      bytesDone: 0,
+      bytesTotal: targets[0].totalContentSize,
+      filePercent: 0,
+      overallPercent: 0,
+    };
+    this.setKeepScreenOn(true);
+    try {
+      const summary: CiaBatchInstallSummary = await installCiaBatch(
+        targets,
+        this.getCacheDir(),
+        (prog: CiaInstallProgress) => {
+          this.ciaProgress = prog;
+        }
+      );
+      this.ciaSummary = summary;
+      this.allEntries = this.store.getEntriesSnapshot();
+      this.rebuildVisibleLists();
+      if (summary.libraryAddedCount > 0 || summary.libraryUpdatedCount > 0) {
+        this.activeTab = TAB_APPLICATIONS;
+      }
+      this.ciaStage = 'done';
+    } finally {
+      this.setKeepScreenOn(false);
+    }
+  }
+
+  private closeCiaSheet(): void {
+    if (this.ciaStage === 'inspecting' || this.ciaStage === 'installing') {
+      return;
+    }
+    if (this.ciaInspectResult !== null) {
+      cleanupCiaPreviewIcons(this.ciaInspectResult.validItems);
+    }
+    this.showCiaSheet = false;
+    this.ciaInspectResult = null;
+    this.ciaProgress = null;
+    this.ciaSummary = null;
+    this.ciaRomNotice = '';
   }
 
   private async handleRelinkEntry(entry: GameEntry): Promise<void> {
@@ -355,6 +510,41 @@ struct Index {
   }
 
   private confirmRemoveEntry(entry: GameEntry): void {
+    if (entry.installedTitleId.length > 0) {
+      try {
+        this.getUIContext().showAlertDialog({
+          title: '移除已安装应用',
+          message: `「${entry.title}」是通过 .cia 安装至内置虚拟 SD 卡的应用。\n\n• 卸载并释放空间：删除已安装的游戏内容（含更新与 DLC），保留游戏存档。\n• 仅移除记录：仅从列表中移除索引，保留已安装内容与存档。`,
+          autoCancel: true,
+          alignment: DialogAlignment.Center,
+          buttons: [
+            {
+              value: '卸载并释放空间',
+              fontColor: this.p().error,
+              action: () => {
+                this.executeRemoveEntry(entry, true);
+              },
+            },
+            {
+              value: '仅移除记录',
+              fontColor: this.p().primary,
+              action: () => {
+                this.executeRemoveEntry(entry, false);
+              },
+            },
+            {
+              value: '取消',
+              fontColor: this.p().onSurfaceVariant,
+              action: () => {},
+            },
+          ],
+        });
+      } catch {
+        this.executeRemoveEntry(entry, false);
+      }
+      return;
+    }
+
     try {
       this.getUIContext().showAlertDialog({
         title: '移除应用记录',
@@ -370,17 +560,24 @@ struct Index {
           value: '移除记录',
           fontColor: this.p().error,
           action: () => {
-            this.executeRemoveEntry(entry);
+            this.executeRemoveEntry(entry, false);
           },
         },
       });
     } catch {
-      this.executeRemoveEntry(entry);
+      this.executeRemoveEntry(entry, false);
     }
   }
 
-  private async executeRemoveEntry(entry: GameEntry): Promise<void> {
+  private async executeRemoveEntry(entry: GameEntry, uninstallCia: boolean): Promise<void> {
     this.showAboutGameSheet = false;
+    if (uninstallCia && entry.installedTitleId.length > 0) {
+      const ok: boolean = azaharNapi.uninstallTitle(entry.installedTitleId);
+      if (!ok) {
+        this.showToast('卸载 CIA 内容失败，请确认当前没有正在运行的游戏');
+        return;
+      }
+    }
     const result: RemoveEntryResult = await this.store.removeEntry(entry.id);
     if (result.removed !== null) {
       if (!result.removed.isSandbox && result.removed.uriAuthPersisted) {
@@ -393,7 +590,32 @@ struct Index {
     this.brokenIconIds = this.brokenIconIds.filter((id: string) => id !== entry.id);
     this.allEntries = result.entries;
     this.rebuildVisibleLists();
-    this.showToast('已移除应用记录');
+    this.showToast(uninstallCia ? '已卸载应用并释放空间' : '已移除应用记录');
+  }
+
+  private promptMissingInstalledCiaDialog(entry: GameEntry): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '已安装内容缺失',
+        message: `「${entry.title}」的已安装 CIA 内容不存在，可能已被卸载或清理。请通过「+」重新安装对应的 .cia 文件，或从列表中移除此记录。`,
+        autoCancel: true,
+        alignment: DialogAlignment.Center,
+        primaryButton: {
+          value: '取消',
+          fontColor: this.p().onSurfaceVariant,
+          action: () => {},
+        },
+        secondaryButton: {
+          value: '移除记录',
+          fontColor: this.p().error,
+          action: () => {
+            this.executeRemoveEntry(entry, false);
+          },
+        },
+      });
+    } catch {
+      this.showToast('已安装 CIA 内容缺失，请重新安装');
+    }
   }
 
   private promptInvalidEntryDialog(entry: GameEntry): void {
@@ -437,6 +659,42 @@ struct Index {
       return;
     }
     this.lastLaunchClickMs = now;
+
+    if (entry.installedTitleId.length > 0) {
+      let launchUri: string = entry.uri;
+      let exists: boolean = false;
+      try {
+        exists = fs.accessSync(launchUri);
+      } catch {
+        exists = false;
+      }
+      if (!exists) {
+        const resolved: string = azaharNapi.getInstalledAppContentPath(entry.installedTitleId);
+        if (resolved.length > 0) {
+          launchUri = resolved;
+          this.allEntries = await this.store.updateEntryUri(entry.id, resolved);
+          this.rebuildVisibleLists();
+        } else {
+          this.allEntries = await this.store.markUriInvalid(entry.id, true);
+          this.rebuildVisibleLists();
+          this.promptMissingInstalledCiaDialog(entry);
+          return;
+        }
+      } else if (entry.uriInvalid) {
+        this.allEntries = await this.store.markUriInvalid(entry.id, false);
+        this.rebuildVisibleLists();
+      }
+      this.navigateToEmulation({
+        gameId: entry.id,
+        uri: launchUri,
+        fileName: entry.fileName,
+        title: entry.title,
+        iconCachePath: entry.iconCachePath,
+        isSandbox: true,
+        uriAuthPersisted: true,
+      });
+      return;
+    }
 
     if (entry.uriInvalid) {
       this.promptInvalidEntryDialog(entry);
@@ -624,7 +882,7 @@ struct Index {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.p().onSurface)
 
-            Text('请点击右下角「+」按钮或下方按钮选择本地未加密的 .3ds、.cci、.cxi 或 .3dsx 合法备份文件。ROM 将按原始位置直接读取，不会复制进应用沙箱。')
+            Text('请点击右下角「+」按钮或下方按钮选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件直接读取，或选择 .cia 安装包（支持游戏本体、更新与 DLC）安装至内置虚拟 SD 卡。')
               .fontSize(14)
               .lineHeight(21)
               .fontColor(this.p().onSurfaceVariant)
@@ -1026,6 +1284,23 @@ struct Index {
   }
 
   @Builder
+  private ciaSheetBuilder() {
+    CiaInstallSheet({
+      stage: this.ciaStage,
+      inspectResult: this.ciaInspectResult,
+      progress: this.ciaProgress,
+      summary: this.ciaSummary,
+      romNotice: this.ciaRomNotice,
+      onConfirmInstall: () => {
+        this.handleConfirmCiaInstall();
+      },
+      onClose: () => {
+        this.closeCiaSheet();
+      },
+    })
+  }
+
+  @Builder
   private sandboxSheetBuilder() {
     Column({ space: 12 }) {
       Text('沙箱测试文件')
@@ -1105,6 +1380,26 @@ struct Index {
       }
       .width('100%')
       .layoutWeight(1)
+      .bindSheet($$this.showCiaSheet, this.ciaSheetBuilder(), {
+        height: SheetSize.LARGE,
+        showClose: false,
+        dragBar: false,
+        backgroundColor: this.p().surface,
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (this.ciaStage === 'inspecting' || this.ciaStage === 'installing') {
+            this.showToast('CIA 正在安装，请等待完成');
+            return;
+          }
+          if (this.ciaInspectResult !== null) {
+            cleanupCiaPreviewIcons(this.ciaInspectResult.validItems);
+          }
+          this.ciaInspectResult = null;
+          this.ciaProgress = null;
+          this.ciaSummary = null;
+          this.ciaRomNotice = '';
+          action.dismiss();
+        },
+      })
 
       Column() {
         this.bottomNavigationBarBuilder()

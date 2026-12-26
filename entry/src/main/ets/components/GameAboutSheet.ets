@@ -104,7 +104,7 @@ export struct GameAboutSheet {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-          Text(`类型：${this.entry.format} · ${formatFileSize(this.entry.fileSize)}`)
+          Text(`类型：${this.entry.installedTitleId.length > 0 ? 'CIA（已安装）' : this.entry.format} · ${formatFileSize(this.entry.fileSize)}`)
             .fontSize(12)
             .fontColor(this.p().onSurfaceVariant)
             .maxLines(1)
@@ -142,19 +142,21 @@ export struct GameAboutSheet {
           this.onPlay(this.entry);
         })
 
-        Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.ic_open'))
-            .width(22)
-            .height(22)
-            .fillColor(this.p().onSecondaryContainer)
+        if (this.entry.installedTitleId.length === 0) {
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.ic_open'))
+              .width(22)
+              .height(22)
+              .fillColor(this.p().onSecondaryContainer)
+          }
+          .width(44)
+          .height(44)
+          .backgroundColor(this.p().secondaryContainer)
+          .accessibilityText('重新定位原文件')
+          .onClick(() => {
+            this.onRelink(this.entry);
+          })
         }
-        .width(44)
-        .height(44)
-        .backgroundColor(this.p().secondaryContainer)
-        .accessibilityText('重新定位原文件')
-        .onClick(() => {
-          this.onRelink(this.entry);
-        })
 
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.ic_settings'))
@@ -179,7 +181,7 @@ export struct GameAboutSheet {
         .width(44)
         .height(44)
         .backgroundColor(this.p().errorContainer)
-        .accessibilityText('从列表移除记录')
+        .accessibilityText(this.entry.installedTitleId.length > 0 ? '移除或卸载应用' : '从列表移除记录')
         .onClick(() => {
           this.onRemove(this.entry);
         })

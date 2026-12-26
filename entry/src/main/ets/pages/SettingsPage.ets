@@ -503,7 +503,7 @@ struct SettingsPage {
     try {
       this.getUIContext().showAlertDialog({
         title: '清空本地应用库索引',
-        message: `将移除全部 ${this.libraryEntryCount} 条应用记录、释放已保存的 URI 访问授权并清理图标缓存。\n\n此操作不会删除您设备磁盘上的原 ROM 文件，也不会删除游戏存档。`,
+        message: `将移除全部 ${this.libraryEntryCount} 条应用记录、释放已保存的 URI 访问授权并清理图标缓存。\n\n此操作不会删除设备磁盘上的原 ROM 文件，也不会卸载已安装的 CIA 内容或删除游戏存档。`,
         autoCancel: true,
         alignment: DialogAlignment.Center,
         primaryButton: {

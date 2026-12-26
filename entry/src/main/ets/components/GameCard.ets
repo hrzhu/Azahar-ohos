@@ -101,7 +101,9 @@ export struct GameCard {
           .width('100%')
 
         if (this.entry.uriInvalid) {
-          Text('原文件授权已失效 · 点击重新定位')
+          Text(this.entry.installedTitleId.length > 0
+            ? '已安装内容缺失 · 请重新安装 CIA'
+            : '原文件授权已失效 · 点击重新定位')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.p().warning)
