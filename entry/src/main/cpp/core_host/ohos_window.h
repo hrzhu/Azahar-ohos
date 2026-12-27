@@ -95,6 +95,12 @@ public:
     void MakeCurrent() override;
     void DoneCurrent() override;
 
+    /// Returns true if a surface handle swap is queued for the presenting thread
+    bool HasPendingSurfaceRebind() const noexcept {
+        return surface_rebind_pending.load(std::memory_order_acquire);
+    }
+
+    virtual void ProcessPendingSurfaceRebind() {}
     virtual void TryPresenting() {}
     virtual bool WaitForFrame(std::chrono::milliseconds /*timeout*/) {
         return false;
@@ -158,6 +164,7 @@ public:
     void PollEvents() override;
     std::unique_ptr<Frontend::GraphicsContext> CreateSharedContext() const override;
 
+    void ProcessPendingSurfaceRebind() override;
     void TryPresenting() override;
     bool WaitForFrame(std::chrono::milliseconds timeout) override;
     void DonePresenting() override;

@@ -516,6 +516,65 @@ napi_value RestartEmulation(napi_env env, napi_callback_info /*info*/) {
     return QueueEmulationLaunchAsyncWork(env, EmulationLaunchOp::Restart, "", "", -1);
 }
 
+// requestStopEmulation(): void  (non-blocking cancel/stop signal safe on UI thread)
+napi_value RequestStopEmulation(napi_env env, napi_callback_info /*info*/) {
+    AzaharOhos::CoreRunner::GetInstance().RequestStop();
+    return MakeUndefined(env);
+}
+
+struct StopAsyncWorkData {
+    napi_async_work work{nullptr};
+    napi_deferred deferred{nullptr};
+};
+
+void StopAsyncExecute(napi_env /*env*/, void* /*raw_data*/) {
+    AzaharOhos::CoreRunner::GetInstance().Stop();
+}
+
+void StopAsyncComplete(napi_env env, napi_status /*status*/, void* raw_data) {
+    std::unique_ptr<StopAsyncWorkData> data(static_cast<StopAsyncWorkData*>(raw_data));
+    if (!data) {
+        return;
+    }
+    if (data->work != nullptr) {
+        napi_delete_async_work(env, data->work);
+        data->work = nullptr;
+    }
+    if (data->deferred != nullptr) {
+        napi_resolve_deferred(env, data->deferred, MakeUndefined(env));
+    }
+}
+
+// stopEmulationAsync(): Promise<void>
+napi_value StopEmulationAsync(napi_env env, napi_callback_info /*info*/) {
+    napi_value promise = nullptr;
+    napi_deferred deferred = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok || promise == nullptr ||
+        deferred == nullptr) {
+        napi_throw_error(env, nullptr, "Failed to create stopEmulationAsync promise");
+        return nullptr;
+    }
+    auto data = std::make_unique<StopAsyncWorkData>();
+    data->deferred = deferred;
+    napi_value resource_name = nullptr;
+    if (napi_create_string_utf8(env, "AzaharStopAsync", NAPI_AUTO_LENGTH, &resource_name) !=
+            napi_ok ||
+        napi_create_async_work(env, nullptr, resource_name, StopAsyncExecute, StopAsyncComplete,
+                               data.get(), &data->work) != napi_ok) {
+        AzaharOhos::CoreRunner::GetInstance().RequestStop();
+        napi_resolve_deferred(env, deferred, MakeUndefined(env));
+        return promise;
+    }
+    if (napi_queue_async_work(env, data->work) != napi_ok) {
+        napi_delete_async_work(env, data->work);
+        AzaharOhos::CoreRunner::GetInstance().RequestStop();
+        napi_resolve_deferred(env, deferred, MakeUndefined(env));
+        return promise;
+    }
+    (void)data.release();
+    return promise;
+}
+
 // stopEmulation(): void
 napi_value StopEmulation(napi_env env, napi_callback_info /*info*/) {
     AzaharOhos::CoreRunner::GetInstance().Stop();
@@ -1582,6 +1641,10 @@ static napi_value Init(napi_env env, napi_value exports) {
          nullptr},
         {"restartEmulation", nullptr, RestartEmulation, nullptr, nullptr, nullptr, napi_default,
          nullptr},
+        {"requestStopEmulation", nullptr, RequestStopEmulation, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"stopEmulationAsync", nullptr, StopEmulationAsync, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
         {"stopEmulation", nullptr, StopEmulation, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onAppBackground", nullptr, OnAppBackground, nullptr, nullptr, nullptr, napi_default,
          nullptr},

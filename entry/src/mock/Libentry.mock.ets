@@ -60,6 +60,10 @@ const NativeMock: Record<string, Object> = {
     const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
     return res;
   },
+  'requestStopEmulation': (): void => {
+  },
+  'stopEmulationAsync': async (): Promise<void> => {
+  },
   'stopEmulation': (): void => {
   },
   'onAppBackground': (): void => {

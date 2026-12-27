@@ -250,7 +250,7 @@ struct EmulationPage {
       // Ignore input reset failure during teardown
     }
     if (!this.isExiting) {
-      this.stopEmulationSafely();
+      this.stopEmulationNonBlocking();
     }
     this.restoreWindowAndOrientation();
   }
@@ -857,7 +857,7 @@ struct EmulationPage {
 
     if (this.isExiting || this.isDisappeared) {
       if (launchRes.ok) {
-        this.stopEmulationSafely();
+        this.stopEmulationNonBlocking();
       }
       return;
     }
@@ -1014,7 +1014,7 @@ struct EmulationPage {
       const res: LaunchResult = await azaharNapi.restartEmulation();
       if (this.isExiting || this.isDisappeared) {
         if (res.ok) {
-          this.stopEmulationSafely();
+          this.stopEmulationNonBlocking();
         }
         return;
       }
@@ -1371,6 +1371,18 @@ struct EmulationPage {
     }
   }
 
+  private stopEmulationNonBlocking(): void {
+    try {
+      azaharNapi.resetAllInputs();
+      azaharNapi.requestStopEmulation();
+      azaharNapi.stopEmulationAsync().catch((err: Object) => {
+        hilog.error(DOMAIN, TAG, 'stopEmulationAsync failed: %{public}s', JSON.stringify(err));
+      });
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Error requesting emulation stop: %{public}s', JSON.stringify(err));
+    }
+  }
+
   private safeExit(): void {
     if (this.isExiting) {
       return;
@@ -1380,7 +1392,7 @@ struct EmulationPage {
     this.pendingAutoLaunch = false;
     this.releaseBottomScreenTouch();
     this.stopStatsPolling();
-    this.stopEmulationSafely();
+    this.stopEmulationNonBlocking();
     if (this.gameId.length > 0) {
       this.libraryStore.markPlayed(this.gameId).catch(() => {});
     }

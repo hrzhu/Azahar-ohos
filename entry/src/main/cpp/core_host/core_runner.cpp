@@ -293,7 +293,7 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
     }
 
     // Serialize against emulation lifecycle (global lock order: control_mutex_ -> surface_mutex_)
-    std::scoped_lock ctrl_lock(control_mutex_);
+    std::unique_lock<std::mutex> ctrl_lock(control_mutex_);
 
     // Duplicate callback for the same surfaceId: update dimensions without tearing down the window
     {
@@ -305,13 +305,16 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
             cached_surface_height_.store(height, std::memory_order_release);
             UpdateCachedLayoutLocked();
             if (window_) {
+                const bool booting = boot_in_progress_atomic_.load(std::memory_order_acquire);
                 const bool apply_immediately =
-                    (state_.load(std::memory_order_acquire) != RunnerState::Running);
+                    (!booting && state_.load(std::memory_order_acquire) != RunnerState::Running);
                 const bool changed = window_->OnSurfaceChanged(native_window_, width, height,
                                                                layout_config_, apply_immediately);
-                auto& system = Core::System::GetInstance();
-                if (changed && system.IsPoweredOn()) {
-                    system.GPU().Renderer().NotifySurfaceChanged(false);
+                if (!booting) {
+                    auto& system = Core::System::GetInstance();
+                    if (changed && system.IsPoweredOn()) {
+                        system.GPU().Renderer().NotifySurfaceChanged(false);
+                    }
                 }
             }
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -330,7 +333,11 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
     }
 
     // Never destroy an old OHNativeWindow while a live Vulkan/GLES renderer still references it.
-    // Cleanly stop the active session first (preserving active_rom_source_ for clean restart).
+    // Cleanly stop any in-flight boot or active session first (preserving active_rom_source_).
+    if (boot_in_progress_) {
+        RequestStop();
+        WaitForBootEndLocked(ctrl_lock);
+    }
     if (emu_thread_.joinable() ||
         state_.load(std::memory_order_acquire) != RunnerState::Idle) {
         OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
@@ -389,13 +396,16 @@ void CoreRunner::OnSurfaceChanged(const std::string& surface_id_str, int32_t wid
     UpdateCachedLayoutLocked();
 
     if (window_) {
+        const bool booting = boot_in_progress_atomic_.load(std::memory_order_acquire);
         const bool apply_immediately =
-            (state_.load(std::memory_order_acquire) != RunnerState::Running);
+            (!booting && state_.load(std::memory_order_acquire) != RunnerState::Running);
         const bool changed = window_->OnSurfaceChanged(native_window_, width, height,
                                                        layout_config_, apply_immediately);
-        auto& system = Core::System::GetInstance();
-        if (changed && system.IsPoweredOn()) {
-            system.GPU().Renderer().NotifySurfaceChanged(false);
+        if (!booting) {
+            auto& system = Core::System::GetInstance();
+            if (changed && system.IsPoweredOn()) {
+                system.GPU().Renderer().NotifySurfaceChanged(false);
+            }
         }
     }
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -414,8 +424,16 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
         }
     }
 
-    // Safely stop emulation and flush saves before destroying the active OHNativeWindow
-    Stop();
+    // If a boot is still running in the background worker, signal non-blocking cancellation so
+    // the UI thread never blocks during system.Load(). EmuWindow_OHOS holds its own refcount
+    // via OH_NativeWindow_NativeObjectReference and will unref cleanly when EmulationThread exits.
+    if (boot_in_progress_atomic_.load(std::memory_order_acquire)) {
+        RequestStop();
+    } else if (state_.load(std::memory_order_acquire) != RunnerState::Idle ||
+               emu_thread_active_.load(std::memory_order_acquire)) {
+        // Safely stop emulation and flush saves before destroying the active OHNativeWindow
+        Stop();
+    }
 
     {
         std::scoped_lock lock(surface_mutex_);
@@ -436,7 +454,11 @@ void CoreRunner::OnSurfaceDestroyed(const std::string& surface_id_str) {
 }
 
 bool CoreRunner::SetGraphicsBackend(GraphicsBackend backend) {
-    std::scoped_lock lock(control_mutex_);
+    std::unique_lock<std::mutex> lock(control_mutex_);
+    if (boot_in_progress_) {
+        RequestStop();
+        WaitForBootEndLocked(lock);
+    }
     StopLocked(true);
     selected_backend_.store(backend, std::memory_order_release);
     SetStatus(RunnerState::Idle,
@@ -493,8 +515,8 @@ int32_t CoreRunner::GetResolutionFactor() const {
 void CoreRunner::SetFrameLimitEnabled(bool enabled) {
     // Only update atomic flags here; ApplyCoreSettings / EmulationThreadMain applies the value
     // to Settings::values.frame_limit on the emulation thread so there is zero data race.
-    frame_limit_enabled_.store(enabled, std::memory_order_release);
-    frame_limit_dirty_.store(true, std::memory_order_release);
+    frame_limit_enabled_.store(enabled, std::memory_order_seq_cst);
+    frame_limit_dirty_.store(true, std::memory_order_seq_cst);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "Frame limiter set to %{public}s", enabled ? "ON (100%)" : "OFF (unlimited)");
 }
@@ -600,9 +622,11 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.use_disk_shader_cache.SetValue(
         use_disk_shader_cache_.load(std::memory_order_acquire));
     Settings::values.use_vsync.SetValue(false);
-    const bool frame_limit = frame_limit_enabled_.load(std::memory_order_acquire);
+    // Clear dirty before reading frame_limit_enabled_ (paired with seq_cst in SetFrameLimitEnabled)
+    // so a concurrent toggle during ApplyCoreSettings can never be lost.
+    frame_limit_dirty_.store(false, std::memory_order_seq_cst);
+    const bool frame_limit = frame_limit_enabled_.load(std::memory_order_seq_cst);
     Settings::values.frame_limit.SetValue(frame_limit ? 100.0 : 0.0);
-    frame_limit_dirty_.store(false, std::memory_order_release);
     Settings::values.layout_option.SetValue(Settings::LayoutOption::Default);
     Settings::values.portrait_layout_option.SetValue(
         Settings::PortraitLayoutOption::PortraitTopFullWidth);
@@ -630,7 +654,7 @@ bool CoreRunner::Start(const std::string& rom_path) {
 }
 
 LaunchResult CoreRunner::StartWithPath(const std::string& rom_path) {
-    std::scoped_lock lock(control_mutex_);
+    std::unique_lock<std::mutex> lock(control_mutex_);
     if (rom_path.empty() || !FileUtil::Exists(rom_path) || FileUtil::IsDirectory(rom_path)) {
         const std::string msg = "未找到有效的 ROM 文件: " + rom_path;
         SetStatus(RunnerState::Idle, "启动失败：未找到 ROM 文件", LaunchErrorCode::FileNotFound,
@@ -639,11 +663,11 @@ LaunchResult CoreRunner::StartWithPath(const std::string& rom_path) {
     }
 
     const std::string display_name = SanitizeRomFileName(rom_path);
-    return StartInternalLocked(rom_path, display_name, -1);
+    return StartInternalLocked(lock, rom_path, display_name, -1);
 }
 
 LaunchResult CoreRunner::StartWithFd(int fd, const std::string& file_name) {
-    std::scoped_lock lock(control_mutex_);
+    std::unique_lock<std::mutex> lock(control_mutex_);
     if (fd < 0) {
         const std::string msg = "传入的 ROM 文件描述符无效 (fd < 0)";
         SetStatus(RunnerState::Idle, "启动失败：无效 fd", LaunchErrorCode::InvalidFd, msg);
@@ -672,12 +696,12 @@ LaunchResult CoreRunner::StartWithFd(int fd, const std::string& file_name) {
 
     const std::string safe_name = SanitizeRomFileName(file_name);
     const std::string virtual_uri = BuildFdRomUri(owned_fd, safe_name);
-    return StartInternalLocked(virtual_uri, safe_name, owned_fd);
+    return StartInternalLocked(lock, virtual_uri, safe_name, owned_fd);
 }
 
 bool CoreRunner::TryBeginExclusiveTask() {
     std::scoped_lock lock(control_mutex_);
-    if (state_.load(std::memory_order_acquire) != RunnerState::Idle ||
+    if (boot_in_progress_ || state_.load(std::memory_order_acquire) != RunnerState::Idle ||
         emu_thread_active_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -699,8 +723,27 @@ bool CoreRunner::IsExclusiveTaskActive() const {
     return exclusive_task_active_.load(std::memory_order_acquire);
 }
 
-LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
+void CoreRunner::WaitForBootEndLocked(std::unique_lock<std::mutex>& ctrl_lock) {
+    control_cv_.wait(ctrl_lock, [this] { return !boot_in_progress_; });
+}
+
+LaunchResult CoreRunner::StartInternalLocked(std::unique_lock<std::mutex>& ctrl_lock,
+                                             const std::string& rom_source,
                                              const std::string& display_name, int owned_fd) {
+    // If a previous boot is already cancelling (user exited mid-load and quickly opened another
+    // game), wait cleanly on the worker thread for that teardown to complete before proceeding.
+    if (boot_in_progress_) {
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            WaitForBootEndLocked(ctrl_lock);
+        } else {
+            if (owned_fd >= 0 && owned_fd != active_owned_fd_) {
+                ::close(owned_fd);
+            }
+            const std::string err = "核心正在启动中，请稍候";
+            return {false, LaunchErrorCode::BusyOrInvalidState, err};
+        }
+    }
+
     if (exclusive_task_active_.load(std::memory_order_acquire)) {
         if (owned_fd >= 0 && owned_fd != active_owned_fd_) {
             ::close(owned_fd);
@@ -766,9 +809,15 @@ LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
     }
 
     const GraphicsBackend backend = GetGraphicsBackend();
+    boot_in_progress_ = true;
+    boot_in_progress_atomic_.store(true, std::memory_order_release);
     emu_thread_active_.store(true, std::memory_order_release);
     emu_thread_ = std::thread(&CoreRunner::EmulationThreadMain, this, rom_source, display_name,
                               backend);
+
+    // Release control_mutex_ while waiting for system.Load() so UI callbacks (OnAppBackground,
+    // RequestStop, OnSurfaceChanged) never block on slow storage/GPU initialization.
+    ctrl_lock.unlock();
 
     LaunchResult final_boot_res{};
     {
@@ -777,15 +826,27 @@ LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
         final_boot_res = boot_result_;
     }
 
-    if (!final_boot_res.ok) {
-        if (emu_thread_.joinable()) {
-            emu_thread_.join();
+    ctrl_lock.lock();
+    boot_in_progress_ = false;
+    boot_in_progress_atomic_.store(false, std::memory_order_release);
+
+    if (!final_boot_res.ok || stop_requested_.load(std::memory_order_acquire)) {
+        if (final_boot_res.ok) {
+            // Cancelled right as boot finished; cleanly tear down the emulation thread.
+            StopLocked(/*release_rom_source=*/true);
+            final_boot_res = {false, LaunchErrorCode::InternalError, "启动已取消"};
+        } else {
+            if (emu_thread_.joinable()) {
+                emu_thread_.join();
+            }
+            ReleaseOwnedFdLocked();
+            SetStatus(RunnerState::Idle, "启动失败", final_boot_res.code, final_boot_res.message);
         }
-        ReleaseOwnedFdLocked();
-        SetStatus(RunnerState::Idle, "启动失败", final_boot_res.code, final_boot_res.message);
+        control_cv_.notify_all();
         return final_boot_res;
     }
 
+    control_cv_.notify_all();
     return final_boot_res;
 }
 
@@ -836,7 +897,11 @@ bool CoreRunner::Resume() {
 }
 
 LaunchResult CoreRunner::Restart() {
-    std::scoped_lock lock(control_mutex_);
+    std::unique_lock<std::mutex> lock(control_mutex_);
+    if (boot_in_progress_) {
+        const std::string msg = "核心正在启动中，请稍候重试";
+        return {false, LaunchErrorCode::BusyOrInvalidState, msg};
+    }
     if (active_rom_source_.empty()) {
         const std::string msg = "当前没有已加载的 ROM 会话，无法执行重启";
         return {false, LaunchErrorCode::BusyOrInvalidState, msg};
@@ -851,11 +916,33 @@ LaunchResult CoreRunner::Restart() {
                  display_name_copy.c_str(), preserved_fd);
 
     StopLocked(/*release_rom_source=*/false);
-    return StartInternalLocked(rom_source_copy, display_name_copy, preserved_fd);
+    return StartInternalLocked(lock, rom_source_copy, display_name_copy, preserved_fd);
+}
+
+void CoreRunner::RequestStop() {
+    AudioCore::OHAudioSink::SetGlobalPaused(true);
+    OhosInputHub::GetInstance().ResetAllInputs();
+    {
+        std::scoped_lock plock(pause_mutex_);
+        stop_requested_.store(true, std::memory_order_release);
+        user_paused_.store(false, std::memory_order_release);
+        bg_paused_.store(false, std::memory_order_release);
+        CancelPendingSaveStateLocked("模拟会话已停止，操作已取消", /*force_in_progress=*/false);
+    }
+    pause_cv_.notify_all();
+    auto& system = Core::System::GetInstance();
+    if (session_loaded_.load(std::memory_order_acquire) && system.IsPoweredOn()) {
+        system.SendSignal(Core::System::Signal::Shutdown);
+        system.NotifyPendingWork();
+    }
 }
 
 void CoreRunner::Stop() {
-    std::scoped_lock lock(control_mutex_);
+    std::unique_lock<std::mutex> lock(control_mutex_);
+    if (boot_in_progress_) {
+        RequestStop();
+        WaitForBootEndLocked(lock);
+    }
     StopLocked(/*release_rom_source=*/true);
 }
 
@@ -1444,6 +1531,16 @@ void CoreRunner::PresentThreadMain() {
         if (!window_ || !window_->WaitForFrame(std::chrono::milliseconds(50))) {
             continue;
         }
+        // Always consume any pending surface rebind before the pause check so WaitForFrame
+        // never spins while paused.
+        if (window_->HasPendingSurfaceRebind()) {
+            std::scoped_lock lock(surface_mutex_);
+            if (present_stop_.load(std::memory_order_acquire) ||
+                stop_requested_.load(std::memory_order_acquire) || !window_) {
+                break;
+            }
+            window_->ProcessPendingSurfaceRebind();
+        }
         if (IsPauseRequested()) {
             continue;
         }
@@ -1533,23 +1630,23 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     });
 
     u64 program_id = 0;
-    {
-        std::unique_lock<std::recursive_mutex> surf_lock(surface_mutex_);
-        if (!native_window_) {
-            signal_boot(false, LaunchErrorCode::SurfaceNotReady,
-                        "Surface 已销毁，终止启动");
+    try {
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            signal_boot(false, LaunchErrorCode::InternalError, "启动已取消");
             return;
         }
 
-        system.RegisterOnInitCallback([this](bool init_start) {
-            if (init_start) {
-                surface_mutex_.lock();
-            } else {
-                surface_mutex_.unlock();
+        // Snapshot native_window_ and create EmuWindow under surface_mutex_, then release
+        // surface_mutex_ before heavy system.Load() so UI rotation/exit callbacks never stall.
+        // EmuWindow_OHOS takes its own OH_NativeWindow_NativeObjectReference on host_window.
+        {
+            std::scoped_lock surf_lock(surface_mutex_);
+            if (!native_window_) {
+                signal_boot(false, LaunchErrorCode::SurfaceNotReady,
+                            "Surface 已销毁，终止启动");
+                return;
             }
-        });
 
-        try {
             FileUtil::SetCurrentRomPath(rom_source);
             auto early_loader = Loader::GetLoader(rom_source);
             if (early_loader) {
@@ -1576,39 +1673,61 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
                 signal_boot(false, LaunchErrorCode::GraphicsInitFailed, err);
                 return;
             }
+        }
 
-            Frontend::RegisterDefaultApplets(system);
-            system.RegisterMicPermissionCheck([] { return false; });
-
-            window_->MakeCurrent();
-
-            const auto load_res = system.Load(*window_, rom_source, nullptr);
-            if (load_res != Core::System::ResultStatus::Success) {
-                const std::string details = system.GetStatusDetails();
-                const std::string err = std::string(CoreResultToMessage(load_res)) +
-                                        (details.empty() ? "" : (" [" + details + "]"));
-                OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
-                             "system.Load failed (code=%{public}u): %{public}s",
-                             static_cast<unsigned>(load_res), err.c_str());
-                signal_boot(false, MapCoreResultToErrorCode(load_res), err);
-                return;
-            }
-            system_loaded = true;
-            u64 loaded_title_id = program_id;
-            (void)system.GetAppLoader().ReadProgramId(loaded_title_id);
-            active_title_id_.store(loaded_title_id, std::memory_order_release);
-            session_loaded_.store(true, std::memory_order_release);
-            system.GPU().ApplyPerProgramSettings(loaded_title_id);
-        } catch (const std::exception& ex) {
-            const std::string hint =
-                backend == GraphicsBackend::Vulkan ? "（建议切换至 OpenGL ES 3.2 重试）" : "";
-            const std::string err =
-                std::string(BackendDisplayName(backend)) + " 初始化异常: " + ex.what() + hint;
-            OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
-                         "Exception during core/renderer init: %{public}s", err.c_str());
-            signal_boot(false, LaunchErrorCode::GraphicsInitFailed, err);
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            signal_boot(false, LaunchErrorCode::InternalError, "启动已取消");
             return;
         }
+
+        // Clear any stale callback before initial Load (PresentThread has not started yet);
+        // we re-register surface_mutex_ protection right after Load for runtime LoadState/reset.
+        system.RegisterOnInitCallback(nullptr);
+        Frontend::RegisterDefaultApplets(system);
+        system.RegisterMicPermissionCheck([] { return false; });
+
+        window_->MakeCurrent();
+
+        const auto load_res = system.Load(*window_, rom_source, nullptr);
+        if (load_res != Core::System::ResultStatus::Success) {
+            const std::string details = system.GetStatusDetails();
+            const std::string err = std::string(CoreResultToMessage(load_res)) +
+                                    (details.empty() ? "" : (" [" + details + "]"));
+            OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                         "system.Load failed (code=%{public}u): %{public}s",
+                         static_cast<unsigned>(load_res), err.c_str());
+            signal_boot(false, MapCoreResultToErrorCode(load_res), err);
+            return;
+        }
+        system_loaded = true;
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            signal_boot(false, LaunchErrorCode::InternalError, "启动已取消");
+            return;
+        }
+
+        u64 loaded_title_id = program_id;
+        (void)system.GetAppLoader().ReadProgramId(loaded_title_id);
+        active_title_id_.store(loaded_title_id, std::memory_order_release);
+        session_loaded_.store(true, std::memory_order_release);
+        system.GPU().ApplyPerProgramSettings(loaded_title_id);
+
+        // Protect any post-boot reinitialization (e.g. LoadState) against PresentThreadMain
+        system.RegisterOnInitCallback([this](bool init_start) {
+            if (init_start) {
+                surface_mutex_.lock();
+            } else {
+                surface_mutex_.unlock();
+            }
+        });
+    } catch (const std::exception& ex) {
+        const std::string hint =
+            backend == GraphicsBackend::Vulkan ? "（建议切换至 OpenGL ES 3.2 重试）" : "";
+        const std::string err =
+            std::string(BackendDisplayName(backend)) + " 初始化异常: " + ex.what() + hint;
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "Exception during core/renderer init: %{public}s", err.c_str());
+        signal_boot(false, LaunchErrorCode::GraphicsInitFailed, err);
+        return;
     }
 
     // Transition into Running (or Paused if backgrounded during boot) and unblock Start*()

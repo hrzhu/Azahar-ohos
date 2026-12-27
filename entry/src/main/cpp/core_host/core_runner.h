@@ -157,6 +157,8 @@ public:
     bool Pause();
     bool Resume();
     LaunchResult Restart();
+    /// Non-blocking stop/cancel signal (safe to invoke on UI thread even while booting)
+    void RequestStop();
     void Stop();
 
     /// Stage UIAbility foreground/background hooks
@@ -204,8 +206,10 @@ private:
     CoreRunner(const CoreRunner&) = delete;
     CoreRunner& operator=(const CoreRunner&) = delete;
 
-    LaunchResult StartInternalLocked(const std::string& rom_source,
+    LaunchResult StartInternalLocked(std::unique_lock<std::mutex>& ctrl_lock,
+                                     const std::string& rom_source,
                                      const std::string& display_name, int owned_fd);
+    void WaitForBootEndLocked(std::unique_lock<std::mutex>& ctrl_lock);
     void StopLocked(bool release_rom_source);
     void ReleaseOwnedFdLocked();
     bool IsPauseRequested() const noexcept;
@@ -240,8 +244,12 @@ private:
                    LaunchErrorCode err_code = LaunchErrorCode::Success,
                    const std::string& error = "");
 
-    // Top-level lifecycle serialization lock (never acquired by EmulationThreadMain/PresentThread)
+    // Top-level lifecycle serialization lock (never acquired by EmulationThreadMain/PresentThread;
+    // released while StartInternalLocked waits on boot_cv_ so UI callbacks never block on load).
     std::mutex control_mutex_;
+    std::condition_variable control_cv_;
+    bool boot_in_progress_{false};
+    std::atomic<bool> boot_in_progress_atomic_{false};
     std::string active_rom_source_;
     std::string active_display_name_;
     int active_owned_fd_{-1};

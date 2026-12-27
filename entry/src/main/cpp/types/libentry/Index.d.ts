@@ -228,6 +228,8 @@ export const startEmulationFd: (fd: number, fileName: string) => Promise<LaunchR
 export const pauseEmulation: () => boolean;
 export const resumeEmulation: () => boolean;
 export const restartEmulation: () => Promise<LaunchResult>;
+export const requestStopEmulation: () => void;
+export const stopEmulationAsync: () => Promise<void>;
 export const stopEmulation: () => void;
 
 export const onAppBackground: () => void;

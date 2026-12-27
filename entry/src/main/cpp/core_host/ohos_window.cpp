@@ -684,24 +684,29 @@ void EmuWindow_OHOS_GLES::StopPresenting() {
     frame_cv_.notify_all();
 }
 
-void EmuWindow_OHOS_GLES::TryPresenting() {
+void EmuWindow_OHOS_GLES::ProcessPendingSurfaceRebind() {
     // Caller (PresentThreadMain) holds surface_mutex_. Perform any pending EGL window surface
     // rebind exclusively on the presenting thread so egl_surface & surface_current_ never race.
-    if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
-        if (surface_current_ && egl_display != EGL_NO_DISPLAY) {
-            eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            surface_current_ = false;
-        }
-        DestroyWindowSurface();
-        ReleaseHostWindow();
-        host_window = std::exchange(pending_window, nullptr);
-        window_info.render_surface = host_window;
-        if (host_window && CreateWindowSurface()) {
-            (void)eglSurfaceAttrib(egl_display, egl_surface, EGL_SWAP_BEHAVIOR,
-                                   EGL_BUFFER_DESTROYED);
-            presenting_state.store(PresentingState::Initial, std::memory_order_release);
-        }
+    if (!surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
+        return;
     }
+    if (surface_current_ && egl_display != EGL_NO_DISPLAY) {
+        eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        surface_current_ = false;
+    }
+    DestroyWindowSurface();
+    ReleaseHostWindow();
+    host_window = std::exchange(pending_window, nullptr);
+    window_info.render_surface = host_window;
+    if (host_window && CreateWindowSurface()) {
+        (void)eglSurfaceAttrib(egl_display, egl_surface, EGL_SWAP_BEHAVIOR,
+                               EGL_BUFFER_DESTROYED);
+        presenting_state.store(PresentingState::Initial, std::memory_order_release);
+    }
+}
+
+void EmuWindow_OHOS_GLES::TryPresenting() {
+    ProcessPendingSurfaceRebind();
 
     if (!system_.IsPoweredOn() || egl_display == EGL_NO_DISPLAY || egl_surface == EGL_NO_SURFACE) {
         return;
