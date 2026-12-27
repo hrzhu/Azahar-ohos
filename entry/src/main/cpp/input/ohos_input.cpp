@@ -236,7 +236,7 @@ void OhosInputHub::SetTouchNormalized(float nx, float ny, bool is_new_press) noe
 }
 
 void OhosInputHub::ReleaseTouch() noexcept {
-    if (touch_pressed_.exchange(false, std::memory_order_acq_rel)) {
+    if (touch_pressed_.exchange(false, std::memory_order_seq_cst)) {
         last_press_x_.store(touch_x_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         last_press_y_.store(touch_y_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
@@ -259,9 +259,11 @@ uint64_t OhosInputHub::GetTouchResetGen() const noexcept {
 std::tuple<float, float, bool>
 OhosInputHub::PollTouchForDevice(uint64_t& seen_press_count,
                                  uint64_t& seen_reset_gen) const noexcept {
-    const uint64_t cur_gen = touch_reset_gen_.load(std::memory_order_acquire);
+    // Read pressed BEFORE touch_reset_gen_ (paired with seq_cst increment before ReleaseTouch in
+    // ResetAllInputs) so any pressed==false caused by ResetAllInputs always observes the new gen.
+    const bool pressed = touch_pressed_.load(std::memory_order_seq_cst);
+    const uint64_t cur_gen = touch_reset_gen_.load(std::memory_order_seq_cst);
     const uint64_t cur_count = touch_press_count_.load(std::memory_order_acquire);
-    const bool pressed = touch_pressed_.load(std::memory_order_acquire);
     if (seen_reset_gen != cur_gen) {
         // Discard any unconsumed pre-reset tap so pause/resume never emits a ghost touch
         seen_reset_gen = cur_gen;
@@ -334,8 +336,10 @@ std::tuple<float, float> OhosInputHub::GetAnalogState(Analog3DS analog) const no
 void OhosInputHub::ResetAllInputs() noexcept {
     ResetVirtualInputs();
     ResetGamepadInputs();
+    // Bump generation BEFORE ReleaseTouch() so PollTouchForDevice never observes
+    // pressed==false with an old generation and emits a stale last_press ghost tap.
+    touch_reset_gen_.fetch_add(1, std::memory_order_seq_cst);
     ReleaseTouch();
-    touch_reset_gen_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void OhosInputHub::RegisterInputFactories() {

@@ -127,6 +127,45 @@ export struct VirtualPad {
     return ids;
   }
 
+  private isTouchInsideControl(t: TouchObject, event: TouchEvent): boolean {
+    if (t.x < 0 || t.y < 0) {
+      return false;
+    }
+    if (event.target !== undefined && event.target.area !== undefined) {
+      const w: number = Number(event.target.area.width);
+      const h: number = Number(event.target.area.height);
+      if (Number.isFinite(w) && w > 0 && t.x > w) {
+        return false;
+      }
+      if (Number.isFinite(h) && h > 0 && t.y > h) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private getNewlyPressedTouches(event: TouchEvent): TouchObject[] {
+    if (event.changedTouches !== undefined && event.changedTouches.length > 0) {
+      const downOnly: TouchObject[] = [];
+      for (let i: number = 0; i < event.changedTouches.length; i++) {
+        const t: TouchObject = event.changedTouches[i];
+        if (t.type === TouchType.Down) {
+          downOnly.push(t);
+        }
+      }
+      return downOnly.length > 0 ? downOnly : event.changedTouches;
+    }
+    // Never blindly claim all screen touches: only accept Down touches inside this control's bounds
+    const localDown: TouchObject[] = [];
+    for (let i: number = 0; i < event.touches.length; i++) {
+      const t: TouchObject = event.touches[i];
+      if (t.type === TouchType.Down && this.isTouchInsideControl(t, event)) {
+        localDown.push(t);
+      }
+    }
+    return localDown;
+  }
+
   /**
    * Tracks only finger IDs that originated on this specific control so touches on other
    * controls (e.g. Circle Pad, bottom screen, or another button) never cause stuck keys
@@ -138,10 +177,7 @@ export struct VirtualPad {
       return [];
     }
     if (event.type === TouchType.Down) {
-      const added: TouchObject[] =
-        (event.changedTouches !== undefined && event.changedTouches.length > 0)
-          ? event.changedTouches
-          : event.touches;
+      const added: TouchObject[] = this.getNewlyPressedTouches(event);
       for (let i: number = 0; i < added.length; i++) {
         ownedIds.add(added[i].id);
       }
@@ -239,10 +275,7 @@ export struct VirtualPad {
 
     if (event.type === TouchType.Down) {
       if (this.stickFingerId < 0) {
-        const list: TouchObject[] =
-          (event.changedTouches !== undefined && event.changedTouches.length > 0)
-            ? event.changedTouches
-            : event.touches;
+        const list: TouchObject[] = this.getNewlyPressedTouches(event);
         if (list.length > 0) {
           const finger: TouchObject = list[0];
           this.stickFingerId = finger.id;
