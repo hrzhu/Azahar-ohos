@@ -46,6 +46,14 @@ export interface RemoveEntryResult {
   removed: GameEntry | null;
 }
 
+function asString(value: Object | undefined | null, fallback: string): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNonEmptyString(value: Object | undefined | null, fallback: string): string {
+  return typeof value === 'string' && value.length > 0 ? value : fallback;
+}
+
 function sanitizeEntry(raw: Partial<GameEntry> | null | undefined): GameEntry | null {
   if (raw === null || raw === undefined || typeof raw !== 'object') {
     return null;
@@ -53,19 +61,19 @@ function sanitizeEntry(raw: Partial<GameEntry> | null | undefined): GameEntry | 
   if (typeof raw.uri !== 'string' || raw.uri.length === 0) {
     return null;
   }
-  const fileName: string = raw.fileName !== undefined && raw.fileName.length > 0 ? raw.fileName : 'rom';
+  const fileName: string = asNonEmptyString(raw.fileName, 'rom');
   const entry: GameEntry = {
-    id: raw.id !== undefined && raw.id.length > 0 ? raw.id : raw.uri,
+    id: asNonEmptyString(raw.id, raw.uri),
     uri: raw.uri,
     fileName: fileName,
-    title: raw.title !== undefined && raw.title.length > 0 ? raw.title : fileName,
-    publisher: raw.publisher ?? '',
-    regions: raw.regions ?? '',
-    format: raw.format ?? 'ROM',
-    productCode: raw.productCode ?? '',
-    programId: raw.programId ?? '',
+    title: asNonEmptyString(raw.title, fileName),
+    publisher: asString(raw.publisher, ''),
+    regions: asString(raw.regions, ''),
+    format: asNonEmptyString(raw.format, 'ROM'),
+    productCode: asString(raw.productCode, ''),
+    programId: asString(raw.programId, ''),
     fileSize: typeof raw.fileSize === 'number' && Number.isFinite(raw.fileSize) ? raw.fileSize : 0,
-    iconCachePath: raw.iconCachePath ?? '',
+    iconCachePath: asString(raw.iconCachePath, ''),
     lastPlayedAt: typeof raw.lastPlayedAt === 'number' && Number.isFinite(raw.lastPlayedAt)
       ? raw.lastPlayedAt
       : 0,
@@ -105,9 +113,14 @@ export class GameLibraryStore {
       const loaded: GameEntry[] = [];
       if (Array.isArray(parsed)) {
         for (let i: number = 0; i < parsed.length; i++) {
-          const item: GameEntry | null = sanitizeEntry(parsed[i]);
-          if (item !== null) {
-            loaded.push(item);
+          try {
+            const item: GameEntry | null = sanitizeEntry(parsed[i]);
+            if (item !== null) {
+              loaded.push(item);
+            }
+          } catch (entryErr) {
+            hilog.warn(DOMAIN, TAG, 'Skipped malformed library entry at index %{public}d: %{public}s',
+              i, JSON.stringify(entryErr));
           }
         }
       }
@@ -260,7 +273,9 @@ export class GameLibraryStore {
     if (duplicateIdx >= 0) {
       const dup: GameEntry = this.entries[duplicateIdx];
       merged.lastPlayedAt = Math.max(merged.lastPlayedAt, dup.lastPlayedAt);
-      if (dup.iconCachePath.length > 0 &&
+      if (merged.iconCachePath.length === 0 && dup.iconCachePath.length > 0) {
+        merged.iconCachePath = dup.iconCachePath;
+      } else if (dup.iconCachePath.length > 0 &&
         dup.iconCachePath !== merged.iconCachePath &&
         replacedIconPaths.indexOf(dup.iconCachePath) < 0) {
         replacedIconPaths.push(dup.iconCachePath);
