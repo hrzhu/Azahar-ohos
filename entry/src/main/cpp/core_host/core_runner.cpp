@@ -1424,8 +1424,11 @@ std::vector<SaveStateSlotInfo> CoreRunner::ListSaveStates() const {
         entry.exists = true;
         if (info.slot == u_slot) {
             entry.timestamp_ms = static_cast<int64_t>(info.time) * 1000LL;
-            entry.status = (info.status == Core::SaveStateInfo::ValidationStatus::OK) ? "ok"
-                                                                                       : "outdated";
+            // Core::System::LoadState() only rejects BuildMismatch; RevisionMismatch means a
+            // different git commit within the same compatible build_version and remains loadable.
+            entry.status =
+                (info.status != Core::SaveStateInfo::ValidationStatus::BuildMismatch) ? "ok"
+                                                                                      : "outdated";
         } else {
             entry.timestamp_ms = 0;
             entry.status = "outdated";
