@@ -69,11 +69,13 @@ private:
     static constexpr int32_t kFadeInFrames = 512; // ~10.6ms @ 48 kHz
 
     bool TryCreateRenderer(OH_AudioStream_LatencyMode requested_latency, int32_t requested_rate);
-    void StartStreamLocked();
+    void StartStreamLocked(bool allow_reacquire_focus = false);
     void PauseStreamLocked();
     void StopStreamLocked();
     void ResetResamplerForFadeIn() noexcept;
     void ControlThreadMain();
+
+    class CallbackGuard;
 
     enum class InterruptCmd : uint8_t {
         None = 0,
@@ -113,6 +115,9 @@ private:
     std::function<void(s16*, std::size_t)> cb_;
 
     std::atomic<bool> stopping_{false};
+    std::atomic<int32_t> active_callbacks_{0};
+    std::mutex cb_drain_mutex_;
+    std::condition_variable cb_drain_cv_;
     std::atomic<bool> app_paused_{false};
     std::atomic<bool> interrupted_paused_{false};
     std::atomic<bool> focus_lost_{false};

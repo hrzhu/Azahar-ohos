@@ -32,6 +32,32 @@ const char* LatencyModeName(OH_AudioStream_LatencyMode mode) {
 
 } // namespace
 
+class OHAudioSink::CallbackGuard {
+public:
+    explicit CallbackGuard(OHAudioSink& owner) noexcept : owner_(owner) {
+        owner_.active_callbacks_.fetch_add(1, std::memory_order_seq_cst);
+        active_ = !owner_.stopping_.load(std::memory_order_seq_cst);
+    }
+
+    ~CallbackGuard() {
+        if (owner_.active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::scoped_lock lock(owner_.cb_drain_mutex_);
+            owner_.cb_drain_cv_.notify_all();
+        }
+    }
+
+    CallbackGuard(const CallbackGuard&) = delete;
+    CallbackGuard& operator=(const CallbackGuard&) = delete;
+
+    bool IsActive() const noexcept {
+        return active_;
+    }
+
+private:
+    OHAudioSink& owner_;
+    bool active_{false};
+};
+
 OHAudioSink::OHAudioSink(std::string_view /*target_device_name*/) {
     // Prefer low-latency FAST path at 48 kHz (standard mobile fast-mixer rate), then fallback
     // gracefully across sample rates and NORMAL latency mode so unsupported devices never crash.
@@ -83,7 +109,7 @@ OHAudioSink::OHAudioSink(std::string_view /*target_device_name*/) {
 }
 
 OHAudioSink::~OHAudioSink() {
-    stopping_.store(true, std::memory_order_release);
+    stopping_.store(true, std::memory_order_seq_cst);
 
     {
         std::scoped_lock reg_lock(g_active_sink_mutex);
@@ -122,6 +148,14 @@ OHAudioSink::~OHAudioSink() {
         }
         (void)OH_AudioRenderer_Release(to_release);
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "OHAudioRenderer released cleanly");
+    }
+
+    // Drain any in-flight OHAudio system callbacks before destroying member state.
+    {
+        std::unique_lock<std::mutex> dlock(cb_drain_mutex_);
+        cb_drain_cv_.wait(dlock, [this] {
+            return active_callbacks_.load(std::memory_order_acquire) == 0;
+        });
     }
 }
 
@@ -221,13 +255,16 @@ void OHAudioSink::ResetResamplerForFadeIn() noexcept {
     reset_resampler_requested_.store(true, std::memory_order_release);
 }
 
-void OHAudioSink::StartStreamLocked() {
+void OHAudioSink::StartStreamLocked(bool allow_reacquire_focus) {
     if (!renderer_ || stopping_.load(std::memory_order_acquire)) {
         return;
     }
     if (app_paused_.load(std::memory_order_acquire) ||
-        interrupted_paused_.load(std::memory_order_acquire) ||
-        focus_lost_.load(std::memory_order_acquire)) {
+        interrupted_paused_.load(std::memory_order_acquire)) {
+        return;
+    }
+    const bool was_focus_lost = focus_lost_.load(std::memory_order_acquire);
+    if (was_focus_lost && !allow_reacquire_focus) {
         return;
     }
     OH_AudioStream_State state = AUDIOSTREAM_STATE_INVALID;
@@ -235,6 +272,9 @@ void OHAudioSink::StartStreamLocked() {
         return;
     }
     if (state == AUDIOSTREAM_STATE_RUNNING) {
+        if (was_focus_lost) {
+            focus_lost_.store(false, std::memory_order_release);
+        }
         return;
     }
     if (state == AUDIOSTREAM_STATE_PAUSED || state == AUDIOSTREAM_STATE_PREPARED ||
@@ -248,6 +288,9 @@ void OHAudioSink::StartStreamLocked() {
             OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
                          "OH_AudioRenderer_Start failed (state=%{public}d, err=%{public}d)",
                          static_cast<int>(state), static_cast<int>(res));
+        } else if (was_focus_lost) {
+            // Only clear focus_lost_ once the system audio policy actually accepted Start().
+            focus_lost_.store(false, std::memory_order_release);
         }
     }
 }
@@ -366,11 +409,11 @@ void OHAudioSink::PauseStream() {
 
 void OHAudioSink::ResumeStream() {
     app_paused_.store(false, std::memory_order_release);
-    // Explicit app foreground / user resume may re-acquire focus after a permanent HINT_STOP,
-    // while still respecting an ongoing transient HINT_PAUSE until HINT_RESUME arrives.
-    focus_lost_.store(false, std::memory_order_release);
+    // In HarmonyOS OHAudio, HINT_STOP never emits a subsequent HINT_RESUME; explicit foreground /
+    // user resume attempts OH_AudioRenderer_Start() to re-acquire focus, clearing focus_lost_
+    // only if Start() succeeds (still respecting any ongoing transient HINT_PAUSE).
     std::scoped_lock lock(control_mutex_);
-    StartStreamLocked();
+    StartStreamLocked(/*allow_reacquire_focus=*/true);
 }
 
 void OHAudioSink::ApplyMuteState(bool muted) {
@@ -611,6 +654,13 @@ OH_AudioData_Callback_Result OHAudioSink::OnWriteDataCallback(OH_AudioRenderer* 
         }
         return AUDIO_DATA_CALLBACK_RESULT_INVALID;
     }
+    CallbackGuard guard(*self);
+    if (!guard.IsActive()) {
+        if (audio_data && audio_data_size > 0) {
+            std::memset(audio_data, 0, static_cast<std::size_t>(audio_data_size));
+        }
+        return AUDIO_DATA_CALLBACK_RESULT_VALID;
+    }
     return self->HandleWriteData(audio_data, audio_data_size);
 }
 
@@ -618,21 +668,30 @@ void OHAudioSink::OnInterruptCallback(OH_AudioRenderer* /*renderer*/, void* user
                                       OH_AudioInterrupt_ForceType type,
                                       OH_AudioInterrupt_Hint hint) {
     if (auto* self = static_cast<OHAudioSink*>(user_data)) {
-        self->HandleInterrupt(type, hint);
+        CallbackGuard guard(*self);
+        if (guard.IsActive()) {
+            self->HandleInterrupt(type, hint);
+        }
     }
 }
 
 void OHAudioSink::OnOutputDeviceChangeCallback(OH_AudioRenderer* /*renderer*/, void* user_data,
                                                OH_AudioStream_DeviceChangeReason reason) {
     if (auto* self = static_cast<OHAudioSink*>(user_data)) {
-        self->HandleOutputDeviceChange(reason);
+        CallbackGuard guard(*self);
+        if (guard.IsActive()) {
+            self->HandleOutputDeviceChange(reason);
+        }
     }
 }
 
 void OHAudioSink::OnErrorCallback(OH_AudioRenderer* /*renderer*/, void* user_data,
                                   OH_AudioStream_Result error) {
     if (auto* self = static_cast<OHAudioSink*>(user_data)) {
-        self->HandleError(error);
+        CallbackGuard guard(*self);
+        if (guard.IsActive()) {
+            self->HandleError(error);
+        }
     }
 }
 
