@@ -104,24 +104,34 @@ export function cleanupCiaPreviewIcons(items: CiaInspectItem[]): void {
   }
 }
 
-async function queryFreeSpaceBytes(filesDir: string): Promise<number> {
-  if (filesDir.length === 0) {
-    return -1;
+async function queryFreeSpaceBytes(targetDir: string, fallbackDir: string = ''): Promise<number> {
+  const candidates: string[] = [];
+  if (targetDir.length > 0) {
+    candidates.push(targetDir);
   }
-  try {
-    const free: number = await statfs.getFreeSize(filesDir);
-    return Number.isFinite(free) && free >= 0 ? free : -1;
-  } catch (err) {
-    const bErr: BusinessError = err as BusinessError;
-    hilog.warn(DOMAIN, TAG, 'statfs.getFreeSize failed (code=%{public}d)', bErr.code ?? -1);
-    return -1;
+  if (fallbackDir.length > 0 && fallbackDir !== targetDir) {
+    candidates.push(fallbackDir);
   }
+  for (let i: number = 0; i < candidates.length; i++) {
+    try {
+      const free: number = await statfs.getFreeSize(candidates[i]);
+      if (Number.isFinite(free) && free >= 0) {
+        return free;
+      }
+    } catch (err) {
+      const bErr: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'statfs.getFreeSize failed for %{public}s (code=%{public}d)',
+        candidates[i], bErr.code ?? -1);
+    }
+  }
+  return -1;
 }
 
 export async function inspectCiaUris(
   uris: string[],
-  filesDir: string,
-  cacheDir: string
+  targetDir: string,
+  cacheDir: string,
+  fallbackFilesDir: string = ''
 ): Promise<CiaBatchInspectResult> {
   const validItems: CiaInspectItem[] = [];
   const invalidItems: CiaInspectItem[] = [];
@@ -226,7 +236,7 @@ export async function inspectCiaUris(
     });
   }
 
-  const freeBytes: number = await queryFreeSpaceBytes(filesDir);
+  const freeBytes: number = await queryFreeSpaceBytes(targetDir, fallbackFilesDir);
   const neededWithHeadroom: number = Math.ceil(totalRequiredBytes * SPACE_SAFETY_MULTIPLIER);
   const spaceInsufficient: boolean =
     freeBytes >= 0 && totalRequiredBytes > 0 && freeBytes < neededWithHeadroom;

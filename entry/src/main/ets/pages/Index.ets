@@ -14,12 +14,21 @@ import {
 } from '../store/GameLibraryStore';
 import { ControlPreferencesStore } from '../store/ControlPreferencesStore';
 import {
+  APP_STORAGE_ACTIVE_USER_DIR,
+  APP_STORAGE_NEED_PUBLIC_SETUP
+} from '../store/StoragePreferencesStore';
+import {
   APP_STORAGE_IS_DARK,
   APP_STORAGE_THEME_ID,
   getM3Palette,
   M3Palette,
   ThemeStore
 } from '../store/ThemeStore';
+import {
+  ensurePublicDownloadDirectory,
+  EnsurePublicDirResult,
+  waitForStartupPublicRestore
+} from '../utils/UserDataDirManager';
 import {
   backfillMissingRegions,
   deleteIconCacheFile,
@@ -205,6 +214,14 @@ struct Index {
     return ctx !== null ? ctx.filesDir : '';
   }
 
+  private getActiveUserDir(): string {
+    const stored: string | undefined = AppStorage.get<string>(APP_STORAGE_ACTIVE_USER_DIR);
+    if (stored !== undefined && stored.length > 0) {
+      return stored;
+    }
+    return this.getFilesDir();
+  }
+
   private setKeepScreenOn(on: boolean): void {
     if (this.mainWindow === null) {
       return;
@@ -270,12 +287,23 @@ struct Index {
         this.store.init(ctx),
         ControlPreferencesStore.getInstance().init(ctx),
         this.themeStore.init(ctx),
+        waitForStartupPublicRestore(),
       ]);
       this.allEntries = this.store.getEntriesSnapshot();
       this.rebuildVisibleLists();
     }
     this.refreshSandboxRoms();
     this.isLoading = false;
+
+    // One-step automatic setup of public Download/素荣 directory (DocumentPickerMode.DOWNLOAD)
+    // when not yet mounted; gracefully stays in sandbox if declined or unsupported.
+    if (ctx !== null && !this.isDisappeared && AppStorage.get<boolean>(APP_STORAGE_NEED_PUBLIC_SETUP) === true) {
+      ensurePublicDownloadDirectory(ctx, false).then((res: EnsurePublicDirResult) => {
+        if (!this.isDisappeared && res.ok) {
+          hilog.info(DOMAIN, TAG, 'Auto-mounted public Download directory: %{public}s', res.userDir);
+        }
+      }).catch(() => {});
+    }
 
     // Silently backfill regions / publisher metadata for entries imported before v1.0.11
     if (this.allEntries.length > 0) {
@@ -438,8 +466,9 @@ struct Index {
         try {
           const inspectRes: CiaBatchInspectResult = await inspectCiaUris(
             ciaUris,
-            this.getFilesDir(),
-            this.getCacheDir()
+            this.getActiveUserDir(),
+            this.getCacheDir(),
+            this.getFilesDir()
           );
           this.ciaInspectResult = inspectRes;
           this.ciaStage = 'confirm';
