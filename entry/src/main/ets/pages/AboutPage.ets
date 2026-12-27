@@ -43,6 +43,7 @@ struct AboutPage {
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   private mainWindow: window.Window | null = null;
+  private isDisappeared: boolean = false;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
 
   private p(): M3Palette {
@@ -55,6 +56,7 @@ struct AboutPage {
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
     if (this.mainWindow !== null && this.avoidAreaHandler !== null) {
       try {
         this.mainWindow.off('avoidAreaChange', this.avoidAreaHandler);
@@ -79,9 +81,15 @@ struct AboutPage {
       return;
     }
     window.getLastWindow(ctx).then((win: window.Window) => {
+      if (this.isDisappeared) {
+        return;
+      }
       this.mainWindow = win;
       this.updateAvoidInsets(win);
       this.avoidAreaHandler = (options: window.AvoidAreaOptions) => {
+        if (this.isDisappeared) {
+          return;
+        }
         if (options.type === window.AvoidAreaType.TYPE_SYSTEM ||
           options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
           this.updateAvoidInsets(win);

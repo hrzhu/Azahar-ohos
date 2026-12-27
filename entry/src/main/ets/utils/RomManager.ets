@@ -312,7 +312,6 @@ export async function inspectAndBuildGameEntry(
   preferredId?: string
 ): Promise<InspectRomResult> {
   const fileName: string = extractFileNameFromUri(uri);
-  const authPersisted: boolean = isSandbox ? true : await tryPersistReadPermission(uri);
   let file: fs.File | null = null;
   let meta: RomMetadata | null = null;
 
@@ -354,6 +353,10 @@ export async function inspectAndBuildGameEntry(
       errorMessage: getLaunchErrorMessage(meta.errorCode, meta.errorMessage),
     };
   }
+
+  // Only persist URI read permission after validation succeeds so invalid/encrypted files
+  // never leak persistent URI quota.
+  const authPersisted: boolean = isSandbox ? true : await tryPersistReadPermission(uri);
 
   const entryId: string = preferredId !== undefined && preferredId.length > 0
     ? preferredId
@@ -423,8 +426,8 @@ export async function importRomUris(
     }
 
     const res: UpsertResult = await store.upsertEntry(inspected.entry);
-    if (res.replacedIconPath.length > 0) {
-      deleteIconCacheFile(res.replacedIconPath);
+    for (let j: number = 0; j < res.replacedIconPaths.length; j++) {
+      deleteIconCacheFile(res.replacedIconPaths[j]);
     }
     if (res.updatedExisting) {
       updatedCount += 1;
@@ -481,8 +484,18 @@ export async function relinkRomWithPicker(
 
   const store: GameLibraryStore = GameLibraryStore.getInstance();
   const res: UpsertResult = await store.relinkEntry(targetEntry.id, inspected.entry);
-  if (res.replacedIconPath.length > 0) {
-    deleteIconCacheFile(res.replacedIconPath);
+  for (let i: number = 0; i < res.replacedIconPaths.length; i++) {
+    deleteIconCacheFile(res.replacedIconPaths[i]);
+  }
+  // Release persistent read permission on the replaced old URI if no other entry still references it
+  if (!targetEntry.isSandbox &&
+    targetEntry.uriAuthPersisted &&
+    targetEntry.uri.length > 0 &&
+    targetEntry.uri !== inspected.entry.uri) {
+    const stillReferenced: boolean = res.entries.some((item: GameEntry) => item.uri === targetEntry.uri);
+    if (!stillReferenced) {
+      await tryRevokeReadPermission(targetEntry.uri, true);
+    }
   }
   const updated: GameEntry | undefined = res.entries.find((item: GameEntry) => item.id === targetEntry.id);
   return {
@@ -567,7 +580,7 @@ export async function backfillMissingRegions(entries: GameEntry[]): Promise<Game
       }
     }
   }
-  return updatedAny ? store.getEntriesSnapshot() : entries;
+  return store.getEntriesSnapshot();
 }
 
 export function listSandboxTestRoms(): SandboxRomItem[] {

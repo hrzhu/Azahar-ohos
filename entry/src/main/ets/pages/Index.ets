@@ -39,6 +39,7 @@ import {
   CiaBatchInstallSummary,
   CiaInspectItem,
   CiaInstallProgress,
+  CiaItemOutcome,
   cleanupCiaPreviewIcons,
   inspectCiaUris,
   installCiaBatch
@@ -106,6 +107,7 @@ struct Index {
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   private mainWindow: window.Window | null = null;
+  private isDisappeared: boolean = false;
   private readonly store: GameLibraryStore = GameLibraryStore.getInstance();
   private readonly themeStore: ThemeStore = ThemeStore.getInstance();
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
@@ -122,6 +124,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
     this.setKeepScreenOn(false);
     if (this.ciaInspectResult !== null) {
       cleanupCiaPreviewIcons(this.ciaInspectResult.validItems);
@@ -139,6 +142,14 @@ struct Index {
   onPageShow(): void {
     if (!this.isLoading) {
       this.allEntries = this.store.getEntriesSnapshot();
+      // Drop stale broken-icon IDs (e.g. after clearing library index in SettingsPage)
+      if (this.brokenIconIds.length > 0) {
+        const validIds: Set<string> = new Set<string>();
+        for (let i: number = 0; i < this.allEntries.length; i++) {
+          validIds.add(this.allEntries[i].id);
+        }
+        this.brokenIconIds = this.brokenIconIds.filter((id: string) => validIds.has(id));
+      }
       this.rebuildVisibleLists();
       this.refreshSandboxRoms();
     }
@@ -211,15 +222,21 @@ struct Index {
       return;
     }
     window.getLastWindow(ctx).then((win: window.Window) => {
+      if (this.isDisappeared) {
+        return;
+      }
       this.mainWindow = win;
       try {
-        win.setWindowLayoutFullScreen(false);
-        win.setWindowSystemBarEnable(['status', 'navigation']);
+        win.setWindowLayoutFullScreen(false).catch(() => {});
+        win.setWindowSystemBarEnable(['status', 'navigation']).catch(() => {});
       } catch {
         // Ignore system bar error
       }
       this.updateAvoidInsets(win);
       this.avoidAreaHandler = (options: window.AvoidAreaOptions) => {
+        if (this.isDisappeared) {
+          return;
+        }
         if (options.type === window.AvoidAreaType.TYPE_SYSTEM ||
           options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
           this.updateAvoidInsets(win);
@@ -418,14 +435,28 @@ struct Index {
         this.ciaStage = 'inspecting';
         this.showCiaSheet = true;
 
-        const inspectRes: CiaBatchInspectResult = await inspectCiaUris(
-          ciaUris,
-          this.getFilesDir(),
-          this.getCacheDir()
-        );
-        this.ciaInspectResult = inspectRes;
-        this.ciaStage = 'confirm';
+        try {
+          const inspectRes: CiaBatchInspectResult = await inspectCiaUris(
+            ciaUris,
+            this.getFilesDir(),
+            this.getCacheDir()
+          );
+          this.ciaInspectResult = inspectRes;
+          this.ciaStage = 'confirm';
+        } catch (err) {
+          hilog.error(DOMAIN, TAG, 'inspectCiaUris failed: %{public}s', JSON.stringify(err));
+          this.ciaStage = 'confirm';
+          this.closeCiaSheet();
+          this.showInfoDialog('解析 CIA 安装包失败', '解析所选 .cia 安装包时发生异常，请确认文件完整后重试。');
+        }
       }
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'handleImportRom failed: %{public}s', JSON.stringify(err));
+      if (this.ciaStage === 'inspecting') {
+        this.ciaStage = 'confirm';
+        this.closeCiaSheet();
+      }
+      this.showToast('导入文件失败，请重试');
     } finally {
       this.isImporting = false;
     }
@@ -467,6 +498,31 @@ struct Index {
       if (summary.libraryAddedCount > 0 || summary.libraryUpdatedCount > 0) {
         this.activeTab = TAB_APPLICATIONS;
       }
+      this.ciaStage = 'done';
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'installCiaBatch threw unexpectedly: %{public}s', JSON.stringify(err));
+      const failedOutcomes: CiaItemOutcome[] = [];
+      for (let i: number = 0; i < targets.length; i++) {
+        const item: CiaInspectItem = targets[i];
+        failedOutcomes.push({
+          fileName: item.fileName,
+          title: item.titles.length > 0 ? item.titles[0].title : item.fileName,
+          ok: false,
+          detail: '安装过程中发生未预期异常，请重试',
+          addedToLibrary: false,
+          updatedLibrary: false,
+        });
+      }
+      this.ciaSummary = {
+        outcomes: failedOutcomes,
+        succeededCount: 0,
+        failedCount: targets.length,
+        libraryAddedCount: 0,
+        libraryUpdatedCount: 0,
+        nonAppInstalledCount: 0,
+      };
+      this.allEntries = this.store.getEntriesSnapshot();
+      this.rebuildVisibleLists();
       this.ciaStage = 'done';
     } finally {
       this.setKeepScreenOn(false);
@@ -958,7 +1014,7 @@ struct Index {
                 })
               }
             }, (entry: GameEntry) =>
-              `${entry.id}_${entry.uri}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
+              `${entry.id}_${entry.uri}_${entry.title}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
           }
           .width('100%')
           .height('100%')
@@ -1137,8 +1193,8 @@ struct Index {
                 },
               })
             }
-          }, (entry: GameEntry) =>
-            `search_${entry.id}_${entry.regions}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}`)
+            }, (entry: GameEntry) =>
+              `search_${entry.id}_${entry.uri}_${entry.title}_${entry.regions}_${entry.publisher}_${entry.lastPlayedAt}_${entry.uriInvalid ? '1' : '0'}_${entry.iconCachePath}`)
         }
         .width('100%')
         .layoutWeight(1)
@@ -1292,7 +1348,9 @@ struct Index {
       summary: this.ciaSummary,
       romNotice: this.ciaRomNotice,
       onConfirmInstall: () => {
-        this.handleConfirmCiaInstall();
+        this.handleConfirmCiaInstall().catch((err: Object) => {
+          hilog.error(DOMAIN, TAG, 'handleConfirmCiaInstall unhandled: %{public}s', JSON.stringify(err));
+        });
       },
       onClose: () => {
         this.closeCiaSheet();

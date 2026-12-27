@@ -38,7 +38,7 @@ export interface GameEntry {
 export interface UpsertResult {
   entries: GameEntry[];
   updatedExisting: boolean;
-  replacedIconPath: string;
+  replacedIconPaths: string[];
 }
 
 export interface RemoveEntryResult {
@@ -46,8 +46,11 @@ export interface RemoveEntryResult {
   removed: GameEntry | null;
 }
 
-function sanitizeEntry(raw: Partial<GameEntry>): GameEntry | null {
-  if (raw.uri === undefined || raw.uri.length === 0) {
+function sanitizeEntry(raw: Partial<GameEntry> | null | undefined): GameEntry | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object') {
+    return null;
+  }
+  if (typeof raw.uri !== 'string' || raw.uri.length === 0) {
     return null;
   }
   const fileName: string = raw.fileName !== undefined && raw.fileName.length > 0 ? raw.fileName : 'rom';
@@ -170,13 +173,16 @@ export class GameLibraryStore {
         item.installedTitleId === incoming.installedTitleId;
     });
     let updatedExisting: boolean = false;
-    let replacedIconPath: string = '';
+    const replacedIconPaths: string[] = [];
 
     if (existingIdx >= 0) {
       updatedExisting = true;
       const old: GameEntry = this.entries[existingIdx];
-      if (old.iconCachePath.length > 0 && old.iconCachePath !== incoming.iconCachePath) {
-        replacedIconPath = old.iconCachePath;
+      // Only mark old icon for deletion when incoming actually provides a different replacement icon
+      if (incoming.iconCachePath.length > 0 &&
+        old.iconCachePath.length > 0 &&
+        old.iconCachePath !== incoming.iconCachePath) {
+        replacedIconPaths.push(old.iconCachePath);
       }
       const merged: GameEntry = {
         id: old.id,
@@ -208,7 +214,7 @@ export class GameLibraryStore {
     return {
       entries: this.getEntriesSnapshot(),
       updatedExisting: updatedExisting,
-      replacedIconPath: replacedIconPath,
+      replacedIconPaths: replacedIconPaths,
     };
   }
 
@@ -217,15 +223,18 @@ export class GameLibraryStore {
     const duplicateIdx: number = this.entries.findIndex(
       (item: GameEntry) => item.uri === newData.uri && item.id !== oldId
     );
-    let replacedIconPath: string = '';
+    const replacedIconPaths: string[] = [];
 
     if (oldIdx < 0) {
       return await this.upsertEntry(newData);
     }
 
     const old: GameEntry = this.entries[oldIdx];
-    if (old.iconCachePath.length > 0 && old.iconCachePath !== newData.iconCachePath) {
-      replacedIconPath = old.iconCachePath;
+    // Only mark old icon for deletion when newData provides a different non-empty replacement icon
+    if (newData.iconCachePath.length > 0 &&
+      old.iconCachePath.length > 0 &&
+      old.iconCachePath !== newData.iconCachePath) {
+      replacedIconPaths.push(old.iconCachePath);
     }
 
     const merged: GameEntry = {
@@ -251,6 +260,11 @@ export class GameLibraryStore {
     if (duplicateIdx >= 0) {
       const dup: GameEntry = this.entries[duplicateIdx];
       merged.lastPlayedAt = Math.max(merged.lastPlayedAt, dup.lastPlayedAt);
+      if (dup.iconCachePath.length > 0 &&
+        dup.iconCachePath !== merged.iconCachePath &&
+        replacedIconPaths.indexOf(dup.iconCachePath) < 0) {
+        replacedIconPaths.push(dup.iconCachePath);
+      }
       this.entries[oldIdx] = merged;
       this.entries.splice(duplicateIdx, 1);
     } else {
@@ -261,7 +275,7 @@ export class GameLibraryStore {
     return {
       entries: this.getEntriesSnapshot(),
       updatedExisting: true,
-      replacedIconPath: replacedIconPath,
+      replacedIconPaths: replacedIconPaths,
     };
   }
 

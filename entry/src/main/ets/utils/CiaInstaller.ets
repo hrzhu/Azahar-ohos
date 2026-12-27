@@ -450,8 +450,8 @@ export async function installCiaBatch(
       };
 
       const upsertRes: UpsertResult = await store.upsertEntry(entry);
-      if (upsertRes.replacedIconPath.length > 0) {
-        deleteIconCacheFile(upsertRes.replacedIconPath);
+      for (let iIdx: number = 0; iIdx < upsertRes.replacedIconPaths.length; iIdx++) {
+        deleteIconCacheFile(upsertRes.replacedIconPaths[iIdx]);
       }
       resolvedAppCount += 1;
       if (upsertRes.updatedExisting) {
