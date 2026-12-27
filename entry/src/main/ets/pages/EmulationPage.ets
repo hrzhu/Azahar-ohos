@@ -7,6 +7,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import azaharNapi, {
   GamepadButtonBinding,
+  GamepadLastKeyEvent,
   GamepadStatus,
   LaunchResult,
   RuntimeStats,
@@ -137,6 +138,7 @@ struct EmulationPage {
   @State virtualPadOpacity: number = VIRTUAL_PAD_OPACITY_DEFAULT;
   @State hapticFeedbackEnabled: boolean = true;
   @State autoHidePadOnGamepad: boolean = true;
+  @State switchProFixEnabled: boolean = true;
   @State showFpsOverlay: boolean = true;
   @State spirvShaderGen: boolean = true;
   @State disableSpirvOptimizer: boolean = true;
@@ -172,6 +174,8 @@ struct EmulationPage {
   private uriAuthPersisted: boolean = false;
 
   private pollTimerId: number = -1;
+  private capturePollTimerId: number = -1;
+  private captureBaselineSeq: number = 0;
   private mainWindow: window.Window | null = null;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
   private windowSizeHandler: ((size: window.Size) => void) | null = null;
@@ -243,6 +247,7 @@ struct EmulationPage {
   aboutToDisappear(): void {
     this.isDisappeared = true;
     this.stopStatsPolling();
+    this.stopCapturePolling();
     this.releaseBottomScreenTouch();
     try {
       azaharNapi.resetAllInputs();
@@ -262,10 +267,12 @@ struct EmulationPage {
         return true;
       }
       if (this.capturingForButton >= 0) {
+        this.stopCapturePolling();
         this.capturingForButton = -1;
         return true;
       }
       if (this.showGamepadMappingModal) {
+        this.stopCapturePolling();
         this.showGamepadMappingModal = false;
         return true;
       }
@@ -314,6 +321,7 @@ struct EmulationPage {
     this.virtualPadOpacity = prefs.virtualPadOpacity;
     this.hapticFeedbackEnabled = prefs.hapticFeedbackEnabled;
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
+    this.switchProFixEnabled = prefs.switchProFixEnabled;
     this.showFpsOverlay = prefs.showFpsOverlay;
     this.spirvShaderGen = prefs.spirvShaderGen;
     this.disableSpirvOptimizer = prefs.disableSpirvOptimizer;
@@ -548,6 +556,8 @@ struct EmulationPage {
     if (this.menuVisible && this.showGamepadMappingModal && this.capturingForButton >= 0) {
       if (event.type === KeyType.Down && isGamepadKeyCode(event.keyCode)) {
         const targetBtn: number = this.capturingForButton;
+        hilog.info(DOMAIN, TAG, '[MapCapture] ArkUI KeyEvent captured key=%{public}d for btn3ds=%{public}d',
+          event.keyCode, targetBtn);
         this.assignGamepadKeyBinding(event.keyCode, targetBtn);
         event.stopPropagation();
         return true;
@@ -558,6 +568,13 @@ struct EmulationPage {
       }
     }
     if (!this.menuVisible && isGamepadKeyCode(event.keyCode)) {
+      if (event.type === KeyType.Down || event.type === KeyType.Up) {
+        try {
+          azaharNapi.dispatchGamepadKeyEvent(event.keyCode, event.type === KeyType.Down);
+        } catch {
+          // Ignore dispatch failure during teardown
+        }
+      }
       event.stopPropagation();
       return true;
     }
@@ -903,6 +920,7 @@ struct EmulationPage {
       this.showToast(this.getSaveStateBusyToast());
       return;
     }
+    this.stopCapturePolling();
     this.showGamepadMappingModal = false;
     this.capturingForButton = -1;
     this.menuVisible = false;
@@ -1314,14 +1332,57 @@ struct EmulationPage {
     }
   }
 
+  private startCapturePolling(): void {
+    this.stopCapturePolling();
+    try {
+      const baseline: GamepadLastKeyEvent = azaharNapi.getLastPressedGamepadKey();
+      this.captureBaselineSeq = baseline.seq;
+    } catch {
+      this.captureBaselineSeq = 0;
+    }
+    this.capturePollTimerId = setInterval(() => {
+      if (this.isDisappeared || !this.menuVisible || !this.showGamepadMappingModal ||
+        this.capturingForButton < 0) {
+        this.stopCapturePolling();
+        return;
+      }
+      try {
+        const latest: GamepadLastKeyEvent = azaharNapi.getLastPressedGamepadKey();
+        if (latest.seq > this.captureBaselineSeq && latest.keyCode > 0) {
+          const targetBtn: number = this.capturingForButton;
+          this.captureBaselineSeq = latest.seq;
+          hilog.info(DOMAIN, TAG,
+            '[MapCapture] Native Gamepad captured key=%{public}d seq=%{public}d for btn3ds=%{public}d',
+            latest.keyCode, latest.seq, targetBtn);
+          this.assignGamepadKeyBinding(latest.keyCode, targetBtn);
+        }
+      } catch {
+        // Ignore poll errors
+      }
+    }, 80);
+  }
+
+  private stopCapturePolling(): void {
+    if (this.capturePollTimerId !== -1) {
+      clearInterval(this.capturePollTimerId);
+      this.capturePollTimerId = -1;
+    }
+  }
+
   private assignGamepadKeyBinding(keyCode: number, button3ds: number): void {
+    this.stopCapturePolling();
     try {
       const ok: boolean = azaharNapi.setGamepadButtonMapping(keyCode, button3ds);
       if (ok) {
         const updated: GamepadButtonBinding[] = azaharNapi.getGamepadButtonMapping();
         this.gamepadBindings = updated;
         this.controlStore.saveGamepadBindings(updated).catch(() => {});
-        this.showToast(`已将 ${getGamepadKeyLabel(keyCode)} 绑定至 ${getButton3DSLabel(button3ds)}`);
+        hilog.info(DOMAIN, TAG,
+          'Bound physical key=%{public}d -> btn3ds=%{public}d (total=%{public}d)',
+          keyCode, button3ds, updated.length);
+        this.showToast(
+          `已将 ${getGamepadKeyLabel(keyCode, this.activeGamepadName, this.switchProFixEnabled)} 绑定至 ${getButton3DSLabel(button3ds)}`
+        );
       } else {
         this.showToast('键位映射设置失败');
       }
@@ -1332,6 +1393,7 @@ struct EmulationPage {
   }
 
   private handleResetGamepadMapping(): void {
+    this.stopCapturePolling();
     try {
       azaharNapi.resetGamepadMapping();
       this.gamepadBindings = azaharNapi.getGamepadButtonMapping();
@@ -1690,6 +1752,7 @@ struct EmulationPage {
           gamepadAvailable: this.gamepadAvailable,
           gamepadConnectedCount: this.gamepadConnectedCount,
           activeGamepadName: this.activeGamepadName,
+          switchProFixEnabled: this.switchProFixEnabled,
           gamepadBindings: this.gamepadBindings,
           showGamepadMappingModal: this.showGamepadMappingModal,
           capturingForButton: this.capturingForButton,
@@ -1755,18 +1818,22 @@ struct EmulationPage {
           },
           onOpenGamepadMapping: () => {
             this.refreshSaveStatesAndGamepad();
+            this.stopCapturePolling();
             this.capturingForButton = -1;
             this.showGamepadMappingModal = true;
           },
           onCloseGamepadMapping: () => {
+            this.stopCapturePolling();
             this.capturingForButton = -1;
             this.showGamepadMappingModal = false;
           },
           onStartCaptureButton: (button3ds: number) => {
             this.capturingForButton = button3ds;
+            this.startCapturePolling();
             this.requestRootFocus();
           },
           onCancelCaptureButton: () => {
+            this.stopCapturePolling();
             this.capturingForButton = -1;
           },
           onAssignGamepadKey: (keyCode: number, button3ds: number) => {

@@ -101,6 +101,7 @@ struct SettingsPage {
   @State virtualPadOpacity: number = VIRTUAL_PAD_OPACITY_DEFAULT;
   @State hapticFeedbackEnabled: boolean = true;
   @State autoHidePadOnGamepad: boolean = true;
+  @State switchProFixEnabled: boolean = true;
 
   @State saveOverview: SaveOverview = {
     userDir: '',
@@ -267,6 +268,7 @@ struct SettingsPage {
     this.virtualPadOpacity = prefs.virtualPadOpacity;
     this.hapticFeedbackEnabled = prefs.hapticFeedbackEnabled;
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
+    this.switchProFixEnabled = prefs.switchProFixEnabled;
     this.libraryEntryCount = this.libraryStore.getEntriesSnapshot().length;
   }
 
@@ -501,6 +503,14 @@ struct SettingsPage {
     }
     this.autoHidePadOnGamepad = enabled;
     await this.controlStore.setAutoHidePadOnGamepad(enabled);
+  }
+
+  private async handleToggleSwitchProFix(enabled: boolean): Promise<void> {
+    if (this.switchProFixEnabled === enabled) {
+      return;
+    }
+    this.switchProFixEnabled = enabled;
+    await this.controlStore.setSwitchProFixEnabled(enabled);
   }
 
   private async handleTapStorageDirectory(): Promise<void> {
@@ -1166,6 +1176,15 @@ struct SettingsPage {
               isOn: this.autoHidePadOnGamepad,
               onChange: (checked: boolean) => {
                 this.handleToggleAutoHideGamepad(checked);
+              },
+            })
+
+            this.switchRowBuilder({
+              title: '修复华为 Switch Pro 手柄默认映射',
+              description: '默认开启，自动修正当前系统下 Switch Pro 手柄的默认键位错位；因右肩键 R 与 Home 键存在按键冲突，截图键将映射为 Home 键。若后续华为修复此 bug，可关闭该设置',
+              isOn: this.switchProFixEnabled,
+              onChange: (checked: boolean) => {
+                this.handleToggleSwitchProFix(checked);
               },
             })
 

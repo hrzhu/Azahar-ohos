@@ -95,6 +95,7 @@ export struct InGameMenu {
   @Prop gamepadAvailable: boolean = false;
   @Prop gamepadConnectedCount: number = 0;
   @Prop activeGamepadName: string = '';
+  @Prop switchProFixEnabled: boolean = true;
   @Prop gamepadBindings: GamepadButtonBinding[] = [];
   @Prop showGamepadMappingModal: boolean = false;
   @Prop capturingForButton: number = -1;
@@ -144,7 +145,13 @@ export struct InGameMenu {
     const labels: string[] = [];
     for (let i: number = 0; i < this.gamepadBindings.length; i++) {
       if (this.gamepadBindings[i].button === button3ds) {
-        labels.push(getGamepadKeyLabel(this.gamepadBindings[i].keyCode));
+        labels.push(
+          getGamepadKeyLabel(
+            this.gamepadBindings[i].keyCode,
+            this.activeGamepadName,
+            this.switchProFixEnabled
+          )
+        );
       }
     }
     return labels.length > 0 ? labels.join(' / ') : '未绑定';
@@ -858,7 +865,7 @@ export struct InGameMenu {
 
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
             ForEach(COMMON_GAMEPAD_KEY_CODES, (keyCode: number) => {
-              Button(getGamepadKeyLabel(keyCode))
+              Button(getGamepadKeyLabel(keyCode, this.activeGamepadName, this.switchProFixEnabled))
                 .type(ButtonType.Capsule)
                 .height(28)
                 .padding({ left: 10, right: 10 })

@@ -47,6 +47,7 @@ export interface ControlPreferences {
   virtualPadOpacity: number;
   hapticFeedbackEnabled: boolean;
   autoHidePadOnGamepad: boolean;
+  switchProFixEnabled: boolean;
   hasCustomGamepadMapping: boolean;
   gamepadBindings: SavedGamepadBinding[];
 }
@@ -101,6 +102,7 @@ function createDefaultPreferences(): ControlPreferences {
     virtualPadOpacity: VIRTUAL_PAD_OPACITY_DEFAULT,
     hapticFeedbackEnabled: true,
     autoHidePadOnGamepad: true,
+    switchProFixEnabled: true,
     hasCustomGamepadMapping: false,
     gamepadBindings: [],
   };
@@ -154,6 +156,7 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
       : def.virtualPadOpacity,
     hapticFeedbackEnabled: raw.hapticFeedbackEnabled !== false,
     autoHidePadOnGamepad: raw.autoHidePadOnGamepad !== false,
+    switchProFixEnabled: raw.switchProFixEnabled !== false,
     hasCustomGamepadMapping: raw.hasCustomGamepadMapping === true,
     gamepadBindings: bindings,
   };
@@ -186,6 +189,7 @@ export class ControlPreferencesStore {
         this.config = createDefaultPreferences();
       }
       this.initialized = true;
+      this.replaySwitchProFixToNative();
       hilog.info(DOMAIN, TAG,
         'Loaded control prefs: portrait=%{public}d landscape=%{public}d swap=%{public}s opacity=%{public}.2f customPad=%{public}s (%{public}d)',
         this.config.portraitLayoutMode,
@@ -218,6 +222,7 @@ export class ControlPreferencesStore {
       virtualPadOpacity: this.config.virtualPadOpacity,
       hapticFeedbackEnabled: this.config.hapticFeedbackEnabled,
       autoHidePadOnGamepad: this.config.autoHidePadOnGamepad,
+      switchProFixEnabled: this.config.switchProFixEnabled,
       hasCustomGamepadMapping: this.config.hasCustomGamepadMapping,
       gamepadBindings: cloneBindings(this.config.gamepadBindings),
     };
@@ -313,6 +318,21 @@ export class ControlPreferencesStore {
     return this.getSnapshot();
   }
 
+  async setSwitchProFixEnabled(enabled: boolean): Promise<ControlPreferences> {
+    this.config.switchProFixEnabled = enabled;
+    this.replaySwitchProFixToNative();
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  replaySwitchProFixToNative(): void {
+    try {
+      azaharNapi.setSwitchProFixEnabled(this.config.switchProFixEnabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'Failed to sync switchProFixEnabled: %{public}s', JSON.stringify(err));
+    }
+  }
+
   async setShowFpsOverlay(show: boolean): Promise<ControlPreferences> {
     this.config.showFpsOverlay = show;
     await this.persist();
@@ -365,6 +385,7 @@ export class ControlPreferencesStore {
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'Failed to replay core preferences: %{public}s', JSON.stringify(err));
     }
+    this.replaySwitchProFixToNative();
     this.replayGamepadMappingToNative();
   }
 

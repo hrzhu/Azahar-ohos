@@ -77,6 +77,7 @@ export class GamepadKeyCodeValue {
   static readonly BUTTON_C: number = 2303;
   static readonly BUTTON_X: number = 2304;
   static readonly BUTTON_Y: number = 2305;
+  static readonly BUTTON_Z: number = 2306;
   static readonly BUTTON_L1: number = 2307;
   static readonly BUTTON_R1: number = 2308;
   static readonly BUTTON_L2: number = 2309;
@@ -220,6 +221,7 @@ export const COMMON_GAMEPAD_KEY_CODES: number[] = [
   GamepadKeyCodeValue.BUTTON_B,
   GamepadKeyCodeValue.BUTTON_X,
   GamepadKeyCodeValue.BUTTON_Y,
+  GamepadKeyCodeValue.BUTTON_Z,
   GamepadKeyCodeValue.DPAD_UP,
   GamepadKeyCodeValue.DPAD_DOWN,
   GamepadKeyCodeValue.DPAD_LEFT,
@@ -278,7 +280,58 @@ export function getButton3DSLabel(button: number): string {
   }
 }
 
-export function getGamepadKeyLabel(keyCode: number): string {
+export function isSwitchProGamepadName(deviceName?: string): boolean {
+  if (deviceName === undefined || deviceName.length === 0) {
+    return false;
+  }
+  return deviceName.indexOf('Pro Controller') >= 0;
+}
+
+export function getGamepadKeyLabel(
+  keyCode: number,
+  deviceName?: string,
+  switchProFixEnabled: boolean = true
+): string {
+  if (switchProFixEnabled && isSwitchProGamepadName(deviceName)) {
+    switch (keyCode) {
+      case GamepadKeyCodeValue.DPAD_UP:
+        return '十字键 ↑';
+      case GamepadKeyCodeValue.DPAD_DOWN:
+        return '十字键 ↓';
+      case GamepadKeyCodeValue.DPAD_LEFT:
+        return '十字键 ←';
+      case GamepadKeyCodeValue.DPAD_RIGHT:
+        return '十字键 →';
+      case GamepadKeyCodeValue.BUTTON_B:
+        return 'A';
+      case GamepadKeyCodeValue.BUTTON_A:
+        return 'B';
+      case GamepadKeyCodeValue.BUTTON_Y:
+        return 'X';
+      case GamepadKeyCodeValue.BUTTON_C:
+        return 'Y';
+      case GamepadKeyCodeValue.BUTTON_X:
+        return 'L';
+      case GamepadKeyCodeValue.BUTTON_MODE:
+        return 'R';
+      case GamepadKeyCodeValue.BUTTON_L1:
+        return 'ZL';
+      case GamepadKeyCodeValue.BUTTON_R1:
+        return 'ZR';
+      case GamepadKeyCodeValue.BUTTON_L2:
+        return '- (减号)';
+      case GamepadKeyCodeValue.BUTTON_R2:
+        return '+ (加号)';
+      case GamepadKeyCodeValue.BUTTON_SELECT:
+        return 'L3 (左摇杆按下)';
+      case GamepadKeyCodeValue.BUTTON_START:
+        return 'R3 (右摇杆按下)';
+      case GamepadKeyCodeValue.BUTTON_THUMBL:
+        return '截图键';
+      default:
+        return `键码 ${keyCode}`;
+    }
+  }
   switch (keyCode) {
     case GamepadKeyCodeValue.DPAD_UP:
       return 'D-Pad ↑';
@@ -298,6 +351,8 @@ export function getGamepadKeyLabel(keyCode: number): string {
       return 'X / □';
     case GamepadKeyCodeValue.BUTTON_Y:
       return 'Y / △';
+    case GamepadKeyCodeValue.BUTTON_Z:
+      return 'Z 键';
     case GamepadKeyCodeValue.BUTTON_L1:
       return 'L1 / LB';
     case GamepadKeyCodeValue.BUTTON_R1:
