@@ -24,6 +24,12 @@ export struct VirtualPad {
   @State stickActive: boolean = false;
   private stickFingerId: number = -1;
 
+  // Per-control owned fingerId sets (isolates multi-touch points across controls)
+  private dpadFingerIds: Set<number> = new Set<number>();
+  private abxyFingerIds: Set<number> = new Set<number>();
+  private singleBtnFingerIds: Map<number, Set<number>> = new Map<number, Set<number>>();
+  private blowFingerIds: Set<number> = new Set<number>();
+
   // D-Pad visual & pressed states
   @State dpadUpPressed: boolean = false;
   @State dpadDownPressed: boolean = false;
@@ -57,6 +63,10 @@ export struct VirtualPad {
   }
 
   private releaseAllVirtualControls(): void {
+    this.dpadFingerIds.clear();
+    this.abxyFingerIds.clear();
+    this.singleBtnFingerIds.clear();
+    this.blowFingerIds.clear();
     this.resetCirclePad();
     this.setDpadState(false, false, false, false);
     this.setAbxyState(false, false, false, false);
@@ -108,16 +118,66 @@ export struct VirtualPad {
     return true;
   }
 
-  private getRemainingActiveTouches(event: TouchEvent): TouchObject[] {
+  private getSingleButtonFingerSet(button: number): Set<number> {
+    let ids: Set<number> | undefined = this.singleBtnFingerIds.get(button);
+    if (ids === undefined) {
+      ids = new Set<number>();
+      this.singleBtnFingerIds.set(button, ids);
+    }
+    return ids;
+  }
+
+  /**
+   * Tracks only finger IDs that originated on this specific control so touches on other
+   * controls (e.g. Circle Pad, bottom screen, or another button) never cause stuck keys
+   * or cross-talk.
+   */
+  private updateOwnedTouches(ownedIds: Set<number>, event: TouchEvent): TouchObject[] {
     if (event.type === TouchType.Cancel) {
+      ownedIds.clear();
       return [];
     }
+    if (event.type === TouchType.Down) {
+      const added: TouchObject[] =
+        (event.changedTouches !== undefined && event.changedTouches.length > 0)
+          ? event.changedTouches
+          : event.touches;
+      for (let i: number = 0; i < added.length; i++) {
+        ownedIds.add(added[i].id);
+      }
+    } else if (event.type === TouchType.Up) {
+      if (event.changedTouches !== undefined && event.changedTouches.length > 0) {
+        for (let i: number = 0; i < event.changedTouches.length; i++) {
+          ownedIds.delete(event.changedTouches[i].id);
+        }
+      } else {
+        ownedIds.clear();
+      }
+    }
+
+    if (ownedIds.size === 0) {
+      return [];
+    }
+
     const active: TouchObject[] = [];
+    const presentIds: Set<number> = new Set<number>();
     for (let i: number = 0; i < event.touches.length; i++) {
       const t: TouchObject = event.touches[i];
-      if (!this.isTouchLifted(t.id, event)) {
+      presentIds.add(t.id);
+      if (ownedIds.has(t.id) && !this.isTouchLifted(t.id, event)) {
         active.push(t);
       }
+    }
+
+    // Prune any stale finger IDs no longer reported on screen
+    const toRemove: number[] = [];
+    ownedIds.forEach((id: number) => {
+      if (!presentIds.has(id)) {
+        toRemove.push(id);
+      }
+    });
+    for (let i: number = 0; i < toRemove.length; i++) {
+      ownedIds.delete(toRemove[i]);
     }
     return active;
   }
@@ -254,10 +314,11 @@ export struct VirtualPad {
 
   private handleDpadTouch(event: TouchEvent): void {
     if (!this.interactive) {
+      this.dpadFingerIds.clear();
       this.setDpadState(false, false, false, false);
       return;
     }
-    const active: TouchObject[] = this.getRemainingActiveTouches(event);
+    const active: TouchObject[] = this.updateOwnedTouches(this.dpadFingerIds, event);
     if (active.length === 0) {
       this.setDpadState(false, false, false, false);
       return;
@@ -351,10 +412,11 @@ export struct VirtualPad {
 
   private handleAbxyTouch(event: TouchEvent): void {
     if (!this.interactive) {
+      this.abxyFingerIds.clear();
       this.setAbxyState(false, false, false, false);
       return;
     }
-    const active: TouchObject[] = this.getRemainingActiveTouches(event);
+    const active: TouchObject[] = this.updateOwnedTouches(this.abxyFingerIds, event);
     if (active.length === 0) {
       this.setAbxyState(false, false, false, false);
       return;
@@ -469,12 +531,29 @@ export struct VirtualPad {
     }
   }
 
+  private getFaceButtonPressed(label: string): boolean {
+    switch (label) {
+      case 'A':
+        return this.btnAPressed;
+      case 'B':
+        return this.btnBPressed;
+      case 'X':
+        return this.btnXPressed;
+      case 'Y':
+        return this.btnYPressed;
+      default:
+        return false;
+    }
+  }
+
   private handleSingleButtonTouch(button: number, event: TouchEvent): void {
+    const owned: Set<number> = this.getSingleButtonFingerSet(button);
     if (!this.interactive) {
+      owned.clear();
       this.applySingleButton(button, false);
       return;
     }
-    const activeCount: number = this.getRemainingActiveTouches(event).length;
+    const activeCount: number = this.updateOwnedTouches(owned, event).length;
     this.applySingleButton(button, activeCount > 0);
   }
 
@@ -495,10 +574,11 @@ export struct VirtualPad {
 
   private handleBlowTouch(event: TouchEvent): void {
     if (!this.interactive) {
+      this.blowFingerIds.clear();
       this.applyBlowState(false);
       return;
     }
-    const activeCount: number = this.getRemainingActiveTouches(event).length;
+    const activeCount: number = this.updateOwnedTouches(this.blowFingerIds, event).length;
     this.applyBlowState(activeCount > 0);
   }
 
@@ -506,21 +586,26 @@ export struct VirtualPad {
   // Sub-builders
   // --------------------------------------------------------------------------
   @Builder
-  private shoulderButtonBuilder(label: string, button: number, pressed: boolean, compact: boolean) {
+  private shoulderButtonBuilder(label: string, button: number, compact: boolean) {
     Stack({ alignContent: Alignment.Center }) {
       Text(label)
         .fontSize(compact ? 11 : 12)
         .fontWeight(FontWeight.Bold)
-        .fontColor(pressed ? '#FFFFFF' : '#E6FFFFFF')
+        .fontColor(this.getSingleButtonPressed(button) ? '#FFFFFF' : '#E6FFFFFF')
         .focusable(false)
     }
     .width(compact ? 48 : 58)
     .height(compact ? 30 : 32)
     .borderRadius(14)
-    .backgroundColor(pressed ? '#CC317AF7' : '#731C2026')
-    .border({ width: 1.2, color: pressed ? '#FFFFFFFF' : '#59FFFFFF' })
+    .backgroundColor(this.getSingleButtonPressed(button) ? '#CC317AF7' : '#731C2026')
+    .border({ width: 1.2, color: this.getSingleButtonPressed(button) ? '#FFFFFFFF' : '#59FFFFFF' })
+    .scale({
+      x: this.getSingleButtonPressed(button) ? 0.95 : 1.0,
+      y: this.getSingleButtonPressed(button) ? 0.95 : 1.0,
+    })
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText(`${label} 键`)
     .onTouch((event: TouchEvent) => {
       this.handleSingleButtonTouch(button, event);
     })
@@ -561,6 +646,7 @@ export struct VirtualPad {
     .height(this.getCirclePadSize())
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText('摇杆')
     .onTouch((event: TouchEvent) => {
       this.handleCirclePadTouch(event);
     })
@@ -647,13 +733,14 @@ export struct VirtualPad {
     .height(this.getDpadSize())
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText('十字方向键')
     .onTouch((event: TouchEvent) => {
       this.handleDpadTouch(event);
     })
   }
 
   @Builder
-  private faceKeyCircleBuilder(label: string, pressed: boolean, accentHex: string) {
+  private faceKeyCircleBuilder(label: string, accentHex: string) {
     Stack({ alignContent: Alignment.Center }) {
       Text(label)
         .fontSize(this.isLandscape ? 15 : 16)
@@ -664,9 +751,12 @@ export struct VirtualPad {
     .width(this.getAbxyButtonSize())
     .height(this.getAbxyButtonSize())
     .borderRadius(this.getAbxyButtonSize() / 2)
-    .backgroundColor(pressed ? accentHex : '#731C2026')
-    .border({ width: 1.5, color: pressed ? '#FFFFFFFF' : accentHex })
-    .scale({ x: pressed ? 0.94 : 1.0, y: pressed ? 0.94 : 1.0 })
+    .backgroundColor(this.getFaceButtonPressed(label) ? accentHex : '#731C2026')
+    .border({ width: 1.5, color: this.getFaceButtonPressed(label) ? '#FFFFFFFF' : accentHex })
+    .scale({
+      x: this.getFaceButtonPressed(label) ? 0.94 : 1.0,
+      y: this.getFaceButtonPressed(label) ? 0.94 : 1.0,
+    })
     .focusable(false)
   }
 
@@ -675,14 +765,14 @@ export struct VirtualPad {
     Stack() {
       // Top: X
       Column() {
-        this.faceKeyCircleBuilder('X', this.btnXPressed, '#CC3B82F6')
+        this.faceKeyCircleBuilder('X', '#CC3B82F6')
       }
       .position({ x: (this.getAbxySize() - this.getAbxyButtonSize()) / 2, y: 0 })
       .focusable(false)
 
       // Bottom: B
       Column() {
-        this.faceKeyCircleBuilder('B', this.btnBPressed, '#CCF59E0B')
+        this.faceKeyCircleBuilder('B', '#CCF59E0B')
       }
       .position({
         x: (this.getAbxySize() - this.getAbxyButtonSize()) / 2,
@@ -692,14 +782,14 @@ export struct VirtualPad {
 
       // Left: Y
       Column() {
-        this.faceKeyCircleBuilder('Y', this.btnYPressed, '#CC10B981')
+        this.faceKeyCircleBuilder('Y', '#CC10B981')
       }
       .position({ x: 0, y: (this.getAbxySize() - this.getAbxyButtonSize()) / 2 })
       .focusable(false)
 
       // Right: A
       Column() {
-        this.faceKeyCircleBuilder('A', this.btnAPressed, '#CCEF4444')
+        this.faceKeyCircleBuilder('A', '#CCEF4444')
       }
       .position({
         x: this.getAbxySize() - this.getAbxyButtonSize(),
@@ -711,27 +801,33 @@ export struct VirtualPad {
     .height(this.getAbxySize())
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText('A B X Y 按键区')
     .onTouch((event: TouchEvent) => {
       this.handleAbxyTouch(event);
     })
   }
 
   @Builder
-  private systemPillBuilder(label: string, button: number, pressed: boolean) {
+  private systemPillBuilder(label: string, button: number) {
     Stack({ alignContent: Alignment.Center }) {
       Text(label)
         .fontSize(11)
         .fontWeight(FontWeight.Medium)
-        .fontColor(pressed ? '#FFFFFF' : '#E6FFFFFF')
+        .fontColor(this.getSingleButtonPressed(button) ? '#FFFFFF' : '#E6FFFFFF')
         .focusable(false)
     }
     .height(28)
     .padding({ left: 12, right: 12 })
     .borderRadius(14)
-    .backgroundColor(pressed ? '#CC317AF7' : '#731C2026')
-    .border({ width: 1, color: pressed ? '#FFFFFFFF' : '#4DFFFFFF' })
+    .backgroundColor(this.getSingleButtonPressed(button) ? '#CC317AF7' : '#731C2026')
+    .border({ width: 1, color: this.getSingleButtonPressed(button) ? '#FFFFFFFF' : '#4DFFFFFF' })
+    .scale({
+      x: this.getSingleButtonPressed(button) ? 0.95 : 1.0,
+      y: this.getSingleButtonPressed(button) ? 0.95 : 1.0,
+    })
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText(`${label} 键`)
     .onTouch((event: TouchEvent) => {
       this.handleSingleButtonTouch(button, event);
     })
@@ -754,6 +850,7 @@ export struct VirtualPad {
     .scale({ x: this.isBlowing ? 0.96 : 1.0, y: this.isBlowing ? 0.96 : 1.0 })
     .hitTestBehavior(HitTestMode.Block)
     .focusable(false)
+    .accessibilityText('模拟吹气')
     .onTouch((event: TouchEvent) => {
       this.handleBlowTouch(event);
     })
@@ -762,10 +859,10 @@ export struct VirtualPad {
   @Builder
   private systemRowBuilder() {
     Row({ space: 8 }) {
-      this.systemPillBuilder('Select', Button3DSValue.SELECT, this.btnSelectPressed)
-      this.systemPillBuilder('Home', Button3DSValue.HOME, this.btnHomePressed)
+      this.systemPillBuilder('Select', Button3DSValue.SELECT)
+      this.systemPillBuilder('Home', Button3DSValue.HOME)
       this.blowButtonBuilder()
-      this.systemPillBuilder('Start', Button3DSValue.START, this.btnStartPressed)
+      this.systemPillBuilder('Start', Button3DSValue.START)
     }
     .hitTestBehavior(HitTestMode.Transparent)
     .focusable(false)
@@ -782,8 +879,8 @@ export struct VirtualPad {
       // Shoulder row (L / ZL on left, ZR / R on right)
       Row() {
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('L', Button3DSValue.L, this.btnLPressed, false)
-          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, this.btnZLPressed, true)
+          this.shoulderButtonBuilder('L', Button3DSValue.L, false)
+          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, true)
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -793,8 +890,8 @@ export struct VirtualPad {
           .focusable(false)
 
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, this.btnZRPressed, true)
-          this.shoulderButtonBuilder('R', Button3DSValue.R, this.btnRPressed, false)
+          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, true)
+          this.shoulderButtonBuilder('R', Button3DSValue.R, false)
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -856,8 +953,8 @@ export struct VirtualPad {
       // Top shoulders (offset below top-left FPS capsule and top-right Menu button)
       Row() {
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('L', Button3DSValue.L, this.btnLPressed, false)
-          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, this.btnZLPressed, true)
+          this.shoulderButtonBuilder('L', Button3DSValue.L, false)
+          this.shoulderButtonBuilder('ZL', Button3DSValue.ZL, true)
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)
@@ -867,8 +964,8 @@ export struct VirtualPad {
           .focusable(false)
 
         Row({ space: 6 }) {
-          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, this.btnZRPressed, true)
-          this.shoulderButtonBuilder('R', Button3DSValue.R, this.btnRPressed, false)
+          this.shoulderButtonBuilder('ZR', Button3DSValue.ZR, true)
+          this.shoulderButtonBuilder('R', Button3DSValue.R, false)
         }
         .hitTestBehavior(HitTestMode.Transparent)
         .focusable(false)

@@ -52,6 +52,27 @@ interface RadioOption {
   swatchHex?: string;
 }
 
+interface SectionHeaderParams {
+  title: string;
+  subtitle: string;
+}
+
+interface ValueRowParams {
+  title: string;
+  description: string;
+  valueText: string;
+  onTap: () => void;
+  isDanger: boolean;
+  busy: boolean;
+}
+
+interface SwitchRowParams {
+  title: string;
+  description: string;
+  isOn: boolean;
+  onChange: (checked: boolean) => void;
+}
+
 @Entry
 @Component
 struct SettingsPage {
@@ -90,6 +111,7 @@ struct SettingsPage {
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
 
   private mainWindow: window.Window | null = null;
+  private isDisappeared: boolean = false;
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
   private readonly controlStore: ControlPreferencesStore = ControlPreferencesStore.getInstance();
   private readonly libraryStore: GameLibraryStore = GameLibraryStore.getInstance();
@@ -111,6 +133,7 @@ struct SettingsPage {
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
     if (this.mainWindow !== null && this.avoidAreaHandler !== null) {
       try {
         this.mainWindow.off('avoidAreaChange', this.avoidAreaHandler);
@@ -152,9 +175,15 @@ struct SettingsPage {
       return;
     }
     window.getLastWindow(ctx).then((win: window.Window) => {
+      if (this.isDisappeared) {
+        return;
+      }
       this.mainWindow = win;
       this.updateAvoidInsets(win);
       this.avoidAreaHandler = (options: window.AvoidAreaOptions) => {
+        if (this.isDisappeared) {
+          return;
+        }
         if (options.type === window.AvoidAreaType.TYPE_SYSTEM ||
           options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
           this.updateAvoidInsets(win);
@@ -632,19 +661,19 @@ struct SettingsPage {
   }
 
   // --------------------------------------------------------------------------
-  // Material 3 Flat Preference Builders (list_item_settings_header / setting / switch)
+  // Material 3 Flat Preference Builders (single object-literal param for ArkUI updates)
   // --------------------------------------------------------------------------
   @Builder
-  private sectionHeaderBuilder(title: string, subtitle?: string) {
+  private sectionHeaderBuilder(params: SectionHeaderParams) {
     Column({ space: 2 }) {
-      Text(title)
+      Text(params.title)
         .fontSize(14)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.p().primary)
         .width('100%')
 
-      if (subtitle !== undefined && subtitle.length > 0) {
-        Text(subtitle)
+      if (params.subtitle.length > 0) {
+        Text(params.subtitle)
           .fontSize(12)
           .fontColor(this.p().onSurfaceVariant)
           .width('100%')
@@ -656,36 +685,29 @@ struct SettingsPage {
   }
 
   @Builder
-  private valueRowBuilder(
-    title: string,
-    description: string,
-    valueText: string,
-    onTap: () => void,
-    isDanger: boolean = false,
-    busy: boolean = false
-  ) {
+  private valueRowBuilder(params: ValueRowParams) {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text(title)
+        Text(params.title)
           .fontSize(16)
           .fontWeight(FontWeight.Normal)
           .lineHeight(22)
-          .fontColor(isDanger ? this.p().error : this.p().onSurface)
+          .fontColor(params.isDanger ? this.p().error : this.p().onSurface)
           .width('100%')
 
-        if (description.length > 0) {
-          Text(description)
+        if (params.description.length > 0) {
+          Text(params.description)
             .fontSize(13)
             .lineHeight(18)
             .fontColor(this.p().onSurfaceVariant)
             .width('100%')
         }
 
-        if (valueText.length > 0) {
-          Text(valueText)
+        if (params.valueText.length > 0) {
+          Text(params.valueText)
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
-            .fontColor(isDanger ? this.p().error : this.p().onSurface)
+            .fontColor(params.isDanger ? this.p().error : this.p().onSurface)
             .margin({ top: 2 })
             .width('100%')
         }
@@ -693,7 +715,7 @@ struct SettingsPage {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (busy) {
+      if (params.busy) {
         LoadingProgress()
           .width(20)
           .height(20)
@@ -714,30 +736,25 @@ struct SettingsPage {
     })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      if (!busy) {
-        onTap();
+      if (!params.busy) {
+        params.onTap();
       }
     })
   }
 
   @Builder
-  private switchRowBuilder(
-    title: string,
-    description: string,
-    isOn: boolean,
-    onChange: (checked: boolean) => void
-  ) {
+  private switchRowBuilder(params: SwitchRowParams) {
     Row({ space: 16 }) {
       Column({ space: 4 }) {
-        Text(title)
+        Text(params.title)
           .fontSize(16)
           .fontWeight(FontWeight.Normal)
           .lineHeight(22)
           .fontColor(this.p().onSurface)
           .width('100%')
 
-        if (description.length > 0) {
-          Text(description)
+        if (params.description.length > 0) {
+          Text(params.description)
             .fontSize(13)
             .lineHeight(18)
             .fontColor(this.p().onSurfaceVariant)
@@ -747,10 +764,11 @@ struct SettingsPage {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      Toggle({ type: ToggleType.Switch, isOn: isOn })
+      Toggle({ type: ToggleType.Switch, isOn: params.isOn })
         .selectedColor(this.p().primary)
+        .accessibilityText(params.title)
         .onChange((checked: boolean) => {
-          onChange(checked);
+          params.onChange(checked);
         })
     }
     .width('100%')
@@ -767,7 +785,7 @@ struct SettingsPage {
     })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      onChange(!isOn);
+      params.onChange(!params.isOn);
     })
   }
 
@@ -942,109 +960,118 @@ struct SettingsPage {
         Scroll() {
           Column() {
             // 1. Graphics Section
-            this.sectionHeaderBuilder('图形与渲染器', '部分选项需重启或下次启动游戏后生效')
+            this.sectionHeaderBuilder({
+              title: '图形与渲染器',
+              subtitle: '部分选项需重启或下次启动游戏后生效',
+            })
 
-            this.valueRowBuilder(
-              '图形 API',
-              '默认使用 Vulkan；如遇个别游戏画面异常可切回 OpenGL ES 3.2',
-              this.getBackendDisplayValue(),
-              () => {
+            this.valueRowBuilder({
+              title: '图形 API',
+              description: '默认使用 Vulkan；如遇个别游戏画面异常可切回 OpenGL ES 3.2',
+              valueText: this.getBackendDisplayValue(),
+              onTap: () => {
                 this.activeDialog = 'backend';
-              }
-            )
+              },
+              isDanger: false,
+              busy: false,
+            })
 
-            this.valueRowBuilder(
-              '内部分辨率',
-              '1x 原生优先保障 FastInterp 帧率与温控；2 倍提升清晰度',
-              this.getResolutionDisplayValue(),
-              () => {
+            this.valueRowBuilder({
+              title: '内部分辨率',
+              description: '1x 原生优先保障 FastInterp 帧率与温控；2 倍提升清晰度',
+              valueText: this.getResolutionDisplayValue(),
+              onTap: () => {
                 this.activeDialog = 'resolution';
-              }
-            )
+              },
+              isDanger: false,
+              busy: false,
+            })
 
-            this.switchRowBuilder(
-              '运行速度限制',
-              '启用后将模拟速度限制在 100% 原始节奏，有效控制发热与功耗',
-              this.frameLimitEnabled,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '运行速度限制',
+              description: '启用后将模拟速度限制在 100% 原始节奏，有效控制发热与功耗',
+              isOn: this.frameLimitEnabled,
+              onChange: (checked: boolean) => {
                 this.handleToggleFrameLimit(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '启用 SPIR-V 着色器',
-              '使用 SPIR-V 而不是 GLSL 模拟 PICA 着色器（下次启动生效）',
-              this.spirvShaderGen,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '启用 SPIR-V 着色器',
+              description: '使用 SPIR-V 而不是 GLSL 模拟 PICA 着色器（下次启动生效）',
+              isOn: this.spirvShaderGen,
+              onChange: (checked: boolean) => {
                 this.handleToggleSpirvShaderGen(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '禁用 SPIR-V 优化器',
-              '跳过 SPIR-V 优化阶段以显著减少着色器编译卡顿（下次启动生效）',
-              this.disableSpirvOptimizer,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '禁用 SPIR-V 优化器',
+              description: '跳过 SPIR-V 优化阶段以显著减少着色器编译卡顿（下次启动生效）',
+              isOn: this.disableSpirvOptimizer,
+              onChange: (checked: boolean) => {
                 this.handleToggleDisableSpirvOptimizer(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '磁盘着色器缓存',
-              '将已编译的着色器缓存到本地磁盘以减少后续卡顿（下次启动生效）',
-              this.useDiskShaderCache,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '磁盘着色器缓存',
+              description: '将已编译的着色器缓存到本地磁盘以减少后续卡顿（下次启动生效）',
+              isOn: this.useDiskShaderCache,
+              onChange: (checked: boolean) => {
                 this.handleToggleUseDiskShaderCache(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '启用异步着色器编译',
-              isAsyncShaderEffective(this.graphicsBackend)
+            this.switchRowBuilder({
+              title: '启用异步着色器编译',
+              description: isAsyncShaderEffective(this.graphicsBackend)
                 ? '在后台编译 Vulkan 着色器以减少首次特效卡顿（重启游戏后生效）'
                 : '仅对 Vulkan 生效（当前 OpenGL ES 3.2 下自动关闭）',
-              this.asyncShaderCompilation,
-              (checked: boolean) => {
+              isOn: this.asyncShaderCompilation,
+              onChange: (checked: boolean) => {
                 this.handleToggleAsyncShader(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '显示性能统计浮层',
-              '在画面右上角轻量显示当前图形后端（VK / GL）与实时 FPS',
-              this.showFpsOverlay,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '显示性能统计浮层',
+              description: '在画面右上角轻量显示当前图形后端（VK / GL）与实时 FPS',
+              isOn: this.showFpsOverlay,
+              onChange: (checked: boolean) => {
                 this.handleToggleShowFps(checked);
-              }
-            )
+              },
+            })
 
             Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
 
             // 2. Audio Section
-            this.sectionHeaderBuilder('音频')
+            this.sectionHeaderBuilder({ title: '音频', subtitle: '' })
 
-            this.switchRowBuilder(
-              '启用音频输出',
-              '通过鸿蒙 OHAudio 低延迟输出游戏音频，与游戏内静音开关实时同步',
-              this.audioEnabled,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '启用音频输出',
+              description: '通过鸿蒙 OHAudio 低延迟输出游戏音频，与游戏内静音开关实时同步',
+              isOn: this.audioEnabled,
+              onChange: (checked: boolean) => {
                 this.handleToggleAudio(checked);
-              }
-            )
+              },
+            })
 
             Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
 
             // 3. Controls & Layout Section
-            this.sectionHeaderBuilder('操控与布局')
+            this.sectionHeaderBuilder({ title: '操控与布局', subtitle: '' })
 
-            this.valueRowBuilder(
-              '默认双屏布局',
-              '与游戏内侧边抽屉菜单共享，进入模拟页后自动应用',
-              this.getLayoutDisplayValue(),
-              () => {
+            this.valueRowBuilder({
+              title: '默认双屏布局',
+              description: '与游戏内侧边抽屉菜单共享，进入模拟页后自动应用',
+              valueText: this.getLayoutDisplayValue(),
+              onTap: () => {
                 this.activeDialog = 'layout';
-              }
-            )
+              },
+              isDanger: false,
+              busy: false,
+            })
 
             // Virtual Pad Opacity Slider (flat Material 3 item)
             Column({ space: 6 }) {
@@ -1077,87 +1104,91 @@ struct SettingsPage {
             .width('100%')
             .padding({ left: 16, right: 16, top: 12, bottom: 10 })
 
-            this.switchRowBuilder(
-              '触感反馈',
-              '按下虚拟按键时提供轻量震动反馈',
-              this.hapticFeedbackEnabled,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '触感反馈',
+              description: '按下虚拟按键时提供轻量震动反馈',
+              isOn: this.hapticFeedbackEnabled,
+              onChange: (checked: boolean) => {
                 this.handleToggleHaptic(checked);
-              }
-            )
+              },
+            })
 
-            this.switchRowBuilder(
-              '连接物理手柄自动隐藏虚拟按键',
-              '检测到蓝牙或 USB 手柄输入时自动隐藏屏幕按键浮层',
-              this.autoHidePadOnGamepad,
-              (checked: boolean) => {
+            this.switchRowBuilder({
+              title: '连接物理手柄自动隐藏虚拟按键',
+              description: '检测到蓝牙或 USB 手柄输入时自动隐藏屏幕按键浮层',
+              isOn: this.autoHidePadOnGamepad,
+              onChange: (checked: boolean) => {
                 this.handleToggleAutoHideGamepad(checked);
-              }
-            )
+              },
+            })
 
             Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
 
             // 4. Appearance Theme Section
-            this.sectionHeaderBuilder('主题')
+            this.sectionHeaderBuilder({ title: '主题', subtitle: '' })
 
-            this.valueRowBuilder(
-              '主题配色',
-              '选择界面主题配色，浅色与深色模式自动跟随系统',
-              getThemeLabel(this.themeId),
-              () => {
+            this.valueRowBuilder({
+              title: '主题配色',
+              description: '选择界面主题配色，浅色与深色模式自动跟随系统',
+              valueText: getThemeLabel(this.themeId),
+              onTap: () => {
                 this.activeDialog = 'theme';
-              }
-            )
+              },
+              isDanger: false,
+              busy: false,
+            })
 
             Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
 
             // 5. Data Management Section
-            this.sectionHeaderBuilder(
-              '数据管理',
-              this.saveOverview.totalFileCount > 0
+            this.sectionHeaderBuilder({
+              title: '数据管理',
+              subtitle: this.saveOverview.totalFileCount > 0
                 ? `沙箱存档共 ${this.saveOverview.totalFileCount} 个文件 · ${formatFileSize(this.saveOverview.totalBytes)}`
-                : '当前沙箱存档目录为空'
-            )
+                : '当前沙箱存档目录为空',
+            })
 
             ForEach(this.saveOverview.items, (stat: SaveDirStat) => {
               this.saveDirRowBuilder(stat)
             }, (stat: SaveDirStat) => `${stat.key}_${stat.fileCount}_${stat.totalBytes}`)
 
-            this.valueRowBuilder(
-              this.isExporting ? '正在打包导出存档...' : '导出存档备份 (.zip)',
-              '将非空的 sdmc、nand 与 states 目录打包为 .zip 导出至公共目录，不修改沙箱原存档',
-              '',
-              () => {
+            this.valueRowBuilder({
+              title: this.isExporting ? '正在打包导出存档...' : '导出存档备份 (.zip)',
+              description: '将非空的 sdmc、nand 与 states 目录打包为 .zip 导出至公共目录，不修改沙箱原存档',
+              valueText: '',
+              onTap: () => {
                 this.handleExportSaves();
               },
-              false,
-              this.isExporting
-            )
+              isDanger: false,
+              busy: this.isExporting,
+            })
 
-            this.valueRowBuilder(
-              this.isClearingLibrary ? '正在清空应用库索引...' : '清空本地应用库索引',
-              `当前已索引 ${this.libraryEntryCount} 款应用 · 仅清除列表与图标缓存，不删除磁盘原 ROM 文件`,
-              '',
-              () => {
+            this.valueRowBuilder({
+              title: this.isClearingLibrary ? '正在清空应用库索引...' : '清空本地应用库索引',
+              description: `当前已索引 ${this.libraryEntryCount} 款应用 · 仅清除列表与图标缓存，不删除磁盘原 ROM 文件`,
+              valueText: '',
+              onTap: () => {
                 this.confirmClearLibraryIndex();
               },
-              true,
-              this.isClearingLibrary
-            )
+              isDanger: true,
+              busy: this.isClearingLibrary,
+            })
 
             Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
 
             // 6. About Section
-            this.sectionHeaderBuilder('关于与合规')
+            this.sectionHeaderBuilder({ title: '关于与合规', subtitle: '' })
 
-            this.valueRowBuilder(
-              '关于素荣',
-              '离线单机声明、非官方移植说明、开源许可（GPLv3+）与致谢',
-              this.appVersionLabel,
-              () => {
+            this.valueRowBuilder({
+              title: '关于素荣',
+              description: '离线单机声明、非官方移植说明、开源许可（GPLv3+）与致谢',
+              valueText: this.appVersionLabel,
+              onTap: () => {
                 this.navigateToAbout();
-              }
-            )
+              },
+              isDanger: false,
+              busy: false,
+            })
           }
           .width('100%')
           .padding({ bottom: this.bottomAvoidVp + 24 })

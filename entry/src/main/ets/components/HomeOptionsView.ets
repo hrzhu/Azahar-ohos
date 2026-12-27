@@ -8,6 +8,15 @@ import {
   M3Palette
 } from '../store/ThemeStore';
 
+interface OptionCardParams {
+  icon: Resource;
+  title: string;
+  description: string;
+  detail: string;
+  enabled: boolean;
+  onTap: () => void;
+}
+
 /**
  * Home Options Tab: centered Surong logo + filled option cards.
  * Theme and Save Data management live inside SettingsPage to avoid duplication.
@@ -31,35 +40,28 @@ export struct HomeOptionsView {
   }
 
   @Builder
-  private optionCardBuilder(
-    icon: Resource,
-    title: string,
-    description: string,
-    detail: string,
-    enabled: boolean,
-    onTap: () => void
-  ) {
+  private optionCardBuilder(params: OptionCardParams) {
     Row({ space: 20 }) {
-      Image(icon)
+      Image(params.icon)
         .width(24)
         .height(24)
         .fillColor(this.p().onSurface)
 
       Column({ space: 4 }) {
-        Text(title)
+        Text(params.title)
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().onSurface)
           .width('100%')
 
-        Text(description)
+        Text(params.description)
           .fontSize(14)
           .lineHeight(19)
           .fontColor(this.p().onSurfaceVariant)
           .width('100%')
 
-        if (detail.length > 0) {
-          Text(detail)
+        if (params.detail.length > 0) {
+          Text(params.detail)
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.p().primary)
@@ -76,7 +78,7 @@ export struct HomeOptionsView {
     .padding({ left: 24, right: 20, top: 14, bottom: 14 })
     .borderRadius(12)
     .backgroundColor(this.p().surfaceVariant)
-    .opacity(enabled ? 1.0 : 0.6)
+    .opacity(params.enabled ? 1.0 : 0.6)
     .stateStyles({
       pressed: {
         .backgroundColor(this.p().surfacePressed)
@@ -87,8 +89,8 @@ export struct HomeOptionsView {
     })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      if (enabled) {
-        onTap();
+      if (params.enabled) {
+        params.onTap();
       }
     })
   }
@@ -111,51 +113,51 @@ export struct HomeOptionsView {
 
         // Filled option cards (Settings, Add Applications, optional Sandbox, About)
         Column({ space: 16 }) {
-          this.optionCardBuilder(
-            $r('app.media.ic_settings'),
-            '设置',
-            '配置图形、音频、操控、主题与存档数据管理',
-            '',
-            true,
-            () => {
+          this.optionCardBuilder({
+            icon: $r('app.media.ic_settings'),
+            title: '设置',
+            description: '配置图形、音频、操控、主题与存档数据管理',
+            detail: '',
+            enabled: true,
+            onTap: () => {
               this.onOpenSettings();
-            }
-          )
+            },
+          })
 
-          this.optionCardBuilder(
-            $r('app.media.ic_add'),
-            this.isImporting ? '正在处理应用...' : '添加应用',
-            '选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件加入列表，或选择 .cia 安装包安装',
-            this.gameCount > 0 ? `当前已索引 ${this.gameCount} 款应用` : 'ROM 按原位置直读；.cia 安装至虚拟 SD 卡',
-            !this.isImporting,
-            () => {
+          this.optionCardBuilder({
+            icon: $r('app.media.ic_add'),
+            title: this.isImporting ? '正在处理应用...' : '添加应用',
+            description: '选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件加入列表，或选择 .cia 安装包安装',
+            detail: this.gameCount > 0 ? `当前已索引 ${this.gameCount} 款应用` : 'ROM 按原位置直读；.cia 安装至虚拟 SD 卡',
+            enabled: !this.isImporting,
+            onTap: () => {
               this.onImportRoms();
-            }
-          )
+            },
+          })
 
           if (this.sandboxCount > 0) {
-            this.optionCardBuilder(
-              $r('app.media.ic_open'),
-              '沙箱测试应用',
-              '运行应用沙箱 roms 目录中的开发测试程序',
-              `发现 ${this.sandboxCount} 个沙箱测试文件`,
-              true,
-              () => {
+            this.optionCardBuilder({
+              icon: $r('app.media.ic_open'),
+              title: '沙箱测试应用',
+              description: '运行应用沙箱 roms 目录中的开发测试程序',
+              detail: `发现 ${this.sandboxCount} 个沙箱测试文件`,
+              enabled: true,
+              onTap: () => {
                 this.onOpenSandbox();
-              }
-            )
+              },
+            })
           }
 
-          this.optionCardBuilder(
-            $r('app.media.ic_info_outline'),
-            '关于',
-            '构建版本、离线合规声明、开源许可（GPLv3+）与源码',
-            '',
-            true,
-            () => {
+          this.optionCardBuilder({
+            icon: $r('app.media.ic_info_outline'),
+            title: '关于',
+            description: '构建版本、离线合规声明、开源许可（GPLv3+）与源码',
+            detail: '',
+            enabled: true,
+            onTap: () => {
               this.onOpenAbout();
-            }
-          )
+            },
+          })
         }
         .width('100%')
         .padding({ left: 12, right: 12, bottom: 20 })

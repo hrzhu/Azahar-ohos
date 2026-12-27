@@ -40,6 +40,23 @@ function formatSlotTimestamp(timestampMs: number): string {
   return `${month}-${day} ${hour}:${min}:${sec}`;
 }
 
+interface DrawerActionRowParams {
+  icon: Resource;
+  label: string;
+  trailingText: string;
+  highlighted: boolean;
+  isDanger: boolean;
+  enabled: boolean;
+  onTap: () => void;
+}
+
+interface InlineSwitchRowParams {
+  title: string;
+  subtitle: string;
+  isOn: boolean;
+  onChange: (value: boolean) => void;
+}
+
 /**
  * Left-side Material 3 Navigation Drawer modeled on upstream fragment_emulation.xml
  * (NavigationView + header_in_game.xml + menu_in_game.xml).
@@ -174,79 +191,67 @@ export struct InGameMenu {
   }
 
   // --------------------------------------------------------------------------
-  // Drawer Item Builders
+  // Drawer Item Builders (single object-literal param for ArkUI reactive updates)
   // --------------------------------------------------------------------------
   @Builder
-  private drawerActionRowBuilder(
-    icon: Resource,
-    label: string,
-    trailingText: string,
-    highlighted: boolean,
-    isDanger: boolean,
-    enabled: boolean,
-    onTap: () => void
-  ) {
+  private drawerActionRowBuilder(params: DrawerActionRowParams) {
     Row({ space: 14 }) {
-      Image(icon)
+      Image(params.icon)
         .width(22)
         .height(22)
-        .fillColor(isDanger
+        .fillColor(params.isDanger
           ? this.p().error
-          : (highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant))
+          : (params.highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant))
 
-      Text(label)
+      Text(params.label)
         .fontSize(14)
-        .fontWeight(highlighted ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(isDanger
+        .fontWeight(params.highlighted ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(params.isDanger
           ? this.p().error
-          : (highlighted ? this.p().onSecondaryContainer : this.p().onSurface))
+          : (params.highlighted ? this.p().onSecondaryContainer : this.p().onSurface))
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      if (trailingText.length > 0) {
-        Text(trailingText)
+      if (params.trailingText.length > 0) {
+        Text(params.trailingText)
           .fontSize(12)
-          .fontColor(highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant)
+          .fontColor(params.highlighted ? this.p().onSecondaryContainer : this.p().onSurfaceVariant)
       }
     }
     .width('100%')
     .height(48)
     .padding({ left: 16, right: 16 })
     .borderRadius(24)
-    .backgroundColor(highlighted ? this.p().secondaryContainer : Color.Transparent)
-    .opacity(enabled ? 1.0 : 0.45)
+    .backgroundColor(params.highlighted ? this.p().secondaryContainer : Color.Transparent)
+    .opacity(params.enabled ? 1.0 : 0.45)
     .stateStyles({
       pressed: {
-        .backgroundColor(highlighted ? this.p().secondaryContainer : this.p().surfacePressed)
+        .backgroundColor(params.highlighted ? this.p().secondaryContainer : this.p().surfacePressed)
       },
       normal: {
-        .backgroundColor(highlighted ? this.p().secondaryContainer : Color.Transparent)
+        .backgroundColor(params.highlighted ? this.p().secondaryContainer : Color.Transparent)
       }
     })
     .alignItems(VerticalAlign.Center)
+    .accessibilityText(params.label)
     .onClick(() => {
-      if (enabled) {
-        onTap();
+      if (params.enabled) {
+        params.onTap();
       }
     })
   }
 
   @Builder
-  private inlineSwitchRowBuilder(
-    title: string,
-    subtitle: string,
-    isOn: boolean,
-    onChange: (value: boolean) => void
-  ) {
+  private inlineSwitchRowBuilder(params: InlineSwitchRowParams) {
     Row({ space: 10 }) {
       Column({ space: 2 }) {
-        Text(title)
+        Text(params.title)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.p().onSurface)
-        if (subtitle.length > 0) {
-          Text(subtitle)
+        if (params.subtitle.length > 0) {
+          Text(params.subtitle)
             .fontSize(11)
             .lineHeight(15)
             .fontColor(this.p().onSurfaceVariant)
@@ -255,10 +260,11 @@ export struct InGameMenu {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      Toggle({ type: ToggleType.Switch, isOn: isOn })
+      Toggle({ type: ToggleType.Switch, isOn: params.isOn })
         .selectedColor(this.p().primary)
+        .accessibilityText(params.title)
         .onChange((checked: boolean) => {
-          onChange(checked);
+          params.onChange(checked);
         })
     }
     .width('100%')
@@ -432,43 +438,43 @@ export struct InGameMenu {
       Scroll() {
         Column({ space: 2 }) {
           // 1. Primary Resume item (active Material 3 pill)
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_play'),
-            '继续模拟',
-            '',
-            true,
-            false,
-            !this.saveStateBusy,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_play'),
+            label: '继续模拟',
+            trailingText: '',
+            highlighted: true,
+            isDanger: false,
+            enabled: !this.saveStateBusy,
+            onTap: () => {
               this.onResume();
-            }
-          )
+            },
+          })
 
           // 2. Pause / Unpause
-          this.drawerActionRowBuilder(
-            this.isPaused ? $r('app.media.ic_play') : $r('app.media.ic_pause'),
-            this.isPaused ? '恢复运行' : '暂停模拟',
-            '',
-            false,
-            false,
-            !this.saveStateBusy && this.isActiveSession && !this.isLaunching,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: this.isPaused ? $r('app.media.ic_play') : $r('app.media.ic_pause'),
+            label: this.isPaused ? '恢复运行' : '暂停模拟',
+            trailingText: '',
+            highlighted: false,
+            isDanger: false,
+            enabled: !this.saveStateBusy && this.isActiveSession && !this.isLaunching,
+            onTap: () => {
               this.onTogglePause();
-            }
-          )
+            },
+          })
 
           // 3. Save States accordion (Slots 1 ~ 2)
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_save'),
-            '即时存档',
-            this.expandedSection === 'savestates' ? '▲' : '槽位 1~2 ▼',
-            false,
-            false,
-            true,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_save'),
+            label: '即时存档',
+            trailingText: this.expandedSection === 'savestates' ? '▲' : '槽位 1~2 ▼',
+            highlighted: false,
+            isDanger: false,
+            enabled: true,
+            onTap: () => {
               this.toggleSection('savestates');
-            }
-          )
+            },
+          })
 
           if (this.expandedSection === 'savestates') {
             Column({ space: 6 }) {
@@ -484,28 +490,28 @@ export struct InGameMenu {
           }
 
           // 4. Overlay & Gamepad Controls accordion
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_controller_outline'),
-            '操控覆盖层与手柄',
-            this.expandedSection === 'overlay' ? '▲' : '▼',
-            false,
-            false,
-            true,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_controller_outline'),
+            label: '操控覆盖层与手柄',
+            trailingText: this.expandedSection === 'overlay' ? '▲' : '▼',
+            highlighted: false,
+            isDanger: false,
+            enabled: true,
+            onTap: () => {
               this.toggleSection('overlay');
-            }
-          )
+            },
+          })
 
           if (this.expandedSection === 'overlay') {
             Column({ space: 6 }) {
-              this.inlineSwitchRowBuilder(
-                '显示虚拟按键',
-                this.virtualPadAutoHidden ? '已因手柄自动隐藏，打开可手动重显' : '',
-                this.virtualPadShown,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '显示虚拟按键',
+                subtitle: this.virtualPadAutoHidden ? '已因手柄自动隐藏，打开可手动重显' : '',
+                isOn: this.virtualPadShown,
+                onChange: (checked: boolean) => {
                   this.onToggleVirtualPadVisible(checked);
-                }
-              )
+                },
+              })
 
               Column({ space: 2 }) {
                 Row() {
@@ -537,23 +543,23 @@ export struct InGameMenu {
               }
               .width('100%')
 
-              this.inlineSwitchRowBuilder(
-                '触感反馈',
-                '',
-                this.hapticFeedbackEnabled,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '触感反馈',
+                subtitle: '',
+                isOn: this.hapticFeedbackEnabled,
+                onChange: (checked: boolean) => {
                   this.onToggleHaptic(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '连接手柄自动隐藏',
-                '',
-                this.autoHidePadOnGamepad,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '连接手柄自动隐藏',
+                subtitle: '',
+                isOn: this.autoHidePadOnGamepad,
+                onChange: (checked: boolean) => {
                   this.onToggleAutoHideGamepad(checked);
-                }
-              )
+                },
+              })
 
               Text(this.getGamepadSummaryText())
                 .fontSize(11)
@@ -581,19 +587,19 @@ export struct InGameMenu {
           }
 
           // 5. Screen Layout accordion
-          this.drawerActionRowBuilder(
-            this.isLandscape
+          this.drawerActionRowBuilder({
+            icon: this.isLandscape
               ? $r('app.media.ic_fit_screen')
               : $r('app.media.ic_portrait_fit_screen'),
-            this.isLandscape ? '横屏屏幕布局' : '竖屏屏幕布局',
-            this.expandedSection === 'layout' ? '▲' : '▼',
-            false,
-            false,
-            true,
-            () => {
+            label: this.isLandscape ? '横屏屏幕布局' : '竖屏屏幕布局',
+            trailingText: this.expandedSection === 'layout' ? '▲' : '▼',
+            highlighted: false,
+            isDanger: false,
+            enabled: true,
+            onTap: () => {
               this.toggleSection('layout');
-            }
-          )
+            },
+          })
 
           if (this.expandedSection === 'layout') {
             Column({ space: 6 }) {
@@ -617,30 +623,30 @@ export struct InGameMenu {
           }
 
           // 6. Swap Screens quick toggle
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_splitscreen'),
-            '交换主副屏幕',
-            this.swapScreen ? '已交换' : '',
-            false,
-            false,
-            true,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_splitscreen'),
+            label: '交换主副屏幕',
+            trailingText: this.swapScreen ? '已交换' : '',
+            highlighted: false,
+            isDanger: false,
+            enabled: true,
+            onTap: () => {
               this.onToggleSwapScreen(!this.swapScreen);
-            }
-          )
+            },
+          })
 
           // 7. Quick Graphics & Audio settings accordion
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_settings'),
-            '图形与音频设置',
-            this.expandedSection === 'graphics' ? '▲' : '▼',
-            false,
-            false,
-            true,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_settings'),
+            label: '图形与音频设置',
+            trailingText: this.expandedSection === 'graphics' ? '▲' : '▼',
+            highlighted: false,
+            isDanger: false,
+            enabled: true,
+            onTap: () => {
               this.toggleSection('graphics');
-            }
-          )
+            },
+          })
 
           if (this.expandedSection === 'graphics') {
             Column({ space: 6 }) {
@@ -685,61 +691,61 @@ export struct InGameMenu {
               }
               .width('100%')
 
-              this.inlineSwitchRowBuilder(
-                '音频静音',
-                '',
-                this.isMuted,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '音频静音',
+                subtitle: '',
+                isOn: this.isMuted,
+                onChange: (checked: boolean) => {
                   this.onToggleMute(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '显示性能浮层',
-                '',
-                this.showFpsOverlay,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '显示性能浮层',
+                subtitle: '',
+                isOn: this.showFpsOverlay,
+                onChange: (checked: boolean) => {
                   this.onToggleShowFps(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '启用 SPIR-V 着色器',
-                '使用 SPIR-V 模拟着色器（重启后生效）',
-                this.spirvShaderGen,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '启用 SPIR-V 着色器',
+                subtitle: '使用 SPIR-V 模拟着色器（重启后生效）',
+                isOn: this.spirvShaderGen,
+                onChange: (checked: boolean) => {
                   this.onToggleSpirvShaderGen(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '禁用 SPIR-V 优化器',
-                '跳过优化以减少卡顿（重启后生效）',
-                this.disableSpirvOptimizer,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '禁用 SPIR-V 优化器',
+                subtitle: '跳过优化以减少卡顿（重启后生效）',
+                isOn: this.disableSpirvOptimizer,
+                onChange: (checked: boolean) => {
                   this.onToggleDisableSpirvOptimizer(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '磁盘着色器缓存',
-                '缓存着色器到本地磁盘（重启后生效）',
-                this.useDiskShaderCache,
-                (checked: boolean) => {
+              this.inlineSwitchRowBuilder({
+                title: '磁盘着色器缓存',
+                subtitle: '缓存着色器到本地磁盘（重启后生效）',
+                isOn: this.useDiskShaderCache,
+                onChange: (checked: boolean) => {
                   this.onToggleUseDiskShaderCache(checked);
-                }
-              )
+                },
+              })
 
-              this.inlineSwitchRowBuilder(
-                '异步着色器编译',
-                isAsyncShaderEffective(this.activeBackend)
+              this.inlineSwitchRowBuilder({
+                title: '异步着色器编译',
+                subtitle: isAsyncShaderEffective(this.activeBackend)
                   ? '重启游戏后生效'
                   : '仅 Vulkan 后端生效',
-                this.asyncShaderCompilation,
-                (checked: boolean) => {
+                isOn: this.asyncShaderCompilation,
+                onChange: (checked: boolean) => {
                   this.onToggleAsyncShader(checked);
-                }
-              )
+                },
+              })
             }
             .width('100%')
             .padding(10)
@@ -751,30 +757,30 @@ export struct InGameMenu {
           Divider().color(this.p().outlineVariant).margin({ left: 12, right: 12, top: 6, bottom: 6 })
 
           // 8. Restart Game
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_restore'),
-            '重启游戏',
-            '',
-            false,
-            false,
-            !this.saveStateBusy && !this.isLaunching,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_restore'),
+            label: '重启游戏',
+            trailingText: '',
+            highlighted: false,
+            isDanger: false,
+            enabled: !this.saveStateBusy && !this.isLaunching,
+            onTap: () => {
               this.onRestart();
-            }
-          )
+            },
+          })
 
           // 9. Exit Game
-          this.drawerActionRowBuilder(
-            $r('app.media.ic_exit'),
-            '退出游戏',
-            '',
-            false,
-            true,
-            !this.saveStateBusy,
-            () => {
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_exit'),
+            label: '退出游戏',
+            trailingText: '',
+            highlighted: false,
+            isDanger: true,
+            enabled: !this.saveStateBusy,
+            onTap: () => {
               this.onExit();
-            }
-          )
+            },
+          })
         }
         .width('100%')
         .padding({ bottom: 16 })
