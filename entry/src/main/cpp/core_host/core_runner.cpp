@@ -292,12 +292,52 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
         return false;
     }
 
+    // Serialize against emulation lifecycle (global lock order: control_mutex_ -> surface_mutex_)
+    std::scoped_lock ctrl_lock(control_mutex_);
+
+    // Duplicate callback for the same surfaceId: update dimensions without tearing down the window
+    {
+        std::scoped_lock surf_lock(surface_mutex_);
+        if (native_window_ && active_surface_id_ == surface_id_str) {
+            surface_width_ = width;
+            surface_height_ = height;
+            cached_surface_width_.store(width, std::memory_order_release);
+            cached_surface_height_.store(height, std::memory_order_release);
+            UpdateCachedLayoutLocked();
+            if (window_) {
+                const bool apply_immediately =
+                    (state_.load(std::memory_order_acquire) != RunnerState::Running);
+                const bool changed = window_->OnSurfaceChanged(native_window_, width, height,
+                                                               layout_config_, apply_immediately);
+                auto& system = Core::System::GetInstance();
+                if (changed && system.IsPoweredOn()) {
+                    system.GPU().Renderer().NotifySurfaceChanged(false);
+                }
+            }
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "OnSurfaceCreated (same id=%{public}s): resized to %{public}dx%{public}d",
+                         surface_id_str.c_str(), width, height);
+            return true;
+        }
+    }
+
     OHNativeWindow* created_window = nullptr;
     const int32_t ret = OH_NativeWindow_CreateNativeWindowFromSurfaceId(surface_id, &created_window);
     if (ret != 0 || !created_window) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
                      "OH_NativeWindow_CreateNativeWindowFromSurfaceId failed: ret=%{public}d", ret);
         return false;
+    }
+
+    // Never destroy an old OHNativeWindow while a live Vulkan/GLES renderer still references it.
+    // Cleanly stop the active session first (preserving active_rom_source_ for clean restart).
+    if (emu_thread_.joinable() ||
+        state_.load(std::memory_order_acquire) != RunnerState::Idle) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "Surface replaced while session active (old=%{public}s new=%{public}s); "
+                     "stopping active session cleanly before swapping OHNativeWindow",
+                     active_surface_id_.c_str(), surface_id_str.c_str());
+        StopLocked(/*release_rom_source=*/false);
     }
 
     {
@@ -313,15 +353,6 @@ bool CoreRunner::OnSurfaceCreated(const std::string& surface_id_str, int32_t wid
         cached_surface_width_.store(width, std::memory_order_release);
         cached_surface_height_.store(height, std::memory_order_release);
         UpdateCachedLayoutLocked();
-
-        if (window_) {
-            const bool changed =
-                window_->OnSurfaceChanged(native_window_, width, height, layout_config_);
-            auto& system = Core::System::GetInstance();
-            if (changed && system.IsPoweredOn()) {
-                system.GPU().Renderer().NotifySurfaceChanged(false);
-            }
-        }
     }
 
     const auto current_state = state_.load(std::memory_order_acquire);
@@ -358,8 +389,10 @@ void CoreRunner::OnSurfaceChanged(const std::string& surface_id_str, int32_t wid
     UpdateCachedLayoutLocked();
 
     if (window_) {
-        const bool changed =
-            window_->OnSurfaceChanged(native_window_, width, height, layout_config_);
+        const bool apply_immediately =
+            (state_.load(std::memory_order_acquire) != RunnerState::Running);
+        const bool changed = window_->OnSurfaceChanged(native_window_, width, height,
+                                                       layout_config_, apply_immediately);
         auto& system = Core::System::GetInstance();
         if (changed && system.IsPoweredOn()) {
             system.GPU().Renderer().NotifySurfaceChanged(false);
@@ -458,8 +491,10 @@ int32_t CoreRunner::GetResolutionFactor() const {
 }
 
 void CoreRunner::SetFrameLimitEnabled(bool enabled) {
+    // Only update atomic flags here; ApplyCoreSettings / EmulationThreadMain applies the value
+    // to Settings::values.frame_limit on the emulation thread so there is zero data race.
     frame_limit_enabled_.store(enabled, std::memory_order_release);
-    Settings::values.frame_limit.SetValue(enabled ? 100.0 : 0.0);
+    frame_limit_dirty_.store(true, std::memory_order_release);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "Frame limiter set to %{public}s", enabled ? "ON (100%)" : "OFF (unlimited)");
 }
@@ -567,6 +602,7 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     Settings::values.use_vsync.SetValue(false);
     const bool frame_limit = frame_limit_enabled_.load(std::memory_order_acquire);
     Settings::values.frame_limit.SetValue(frame_limit ? 100.0 : 0.0);
+    frame_limit_dirty_.store(false, std::memory_order_release);
     Settings::values.layout_option.SetValue(Settings::LayoutOption::Default);
     Settings::values.portrait_layout_option.SetValue(
         Settings::PortraitLayoutOption::PortraitTopFullWidth);
@@ -641,9 +677,14 @@ LaunchResult CoreRunner::StartWithFd(int fd, const std::string& file_name) {
 
 bool CoreRunner::TryBeginExclusiveTask() {
     std::scoped_lock lock(control_mutex_);
-    if (state_.load(std::memory_order_acquire) != RunnerState::Idle) {
+    if (state_.load(std::memory_order_acquire) != RunnerState::Idle ||
+        emu_thread_active_.load(std::memory_order_acquire)) {
         return false;
     }
+    if (emu_thread_.joinable()) {
+        emu_thread_.join();
+    }
+    ReleaseOwnedFdLocked();
     bool expected = false;
     return exclusive_task_active_.compare_exchange_strong(expected, true,
                                                           std::memory_order_acq_rel);
@@ -674,11 +715,10 @@ LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
     {
         std::scoped_lock surf_lock(surface_mutex_);
         if (!native_window_) {
-            if (owned_fd >= 0) {
+            if (reusing_same_fd) {
+                ReleaseOwnedFdLocked();
+            } else if (owned_fd >= 0) {
                 ::close(owned_fd);
-                if (reusing_same_fd) {
-                    active_owned_fd_ = -1;
-                }
             }
             const std::string err = "XComponent Surface 尚未就绪，请稍候重试";
             SetStatus(RunnerState::Idle, err, LaunchErrorCode::SurfaceNotReady, err);
@@ -689,11 +729,10 @@ LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
     // Fast synchronous header & encryption validation (zero full-ROM copy)
     const LaunchResult precheck = ValidateRomSource(rom_source, display_name);
     if (!precheck.ok) {
-        if (owned_fd >= 0) {
+        if (reusing_same_fd) {
+            ReleaseOwnedFdLocked();
+        } else if (owned_fd >= 0) {
             ::close(owned_fd);
-            if (reusing_same_fd) {
-                active_owned_fd_ = -1;
-            }
         }
         SetStatus(RunnerState::Idle, "加载失败", precheck.code, precheck.message);
         OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
@@ -727,6 +766,7 @@ LaunchResult CoreRunner::StartInternalLocked(const std::string& rom_source,
     }
 
     const GraphicsBackend backend = GetGraphicsBackend();
+    emu_thread_active_.store(true, std::memory_order_release);
     emu_thread_ = std::thread(&CoreRunner::EmulationThreadMain, this, rom_source, display_name,
                               backend);
 
@@ -1482,6 +1522,11 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     SCOPE_EXIT({
         signal_boot(false, LaunchErrorCode::InternalError, "模拟线程意外提前退出");
         cleanup();
+        // Mark emulation thread fully torn down only after system.Shutdown() finishes so
+        // TryBeginExclusiveTask() never races with cleanup. active_owned_fd_ stays managed
+        // exclusively under control_mutex_ (Stop / Start / TryBeginExclusiveTask) to prevent
+        // AB-BA deadlocks with StopLocked() joining emu_thread_.
+        emu_thread_active_.store(false, std::memory_order_release);
     });
 
     u64 program_id = 0;
@@ -1598,6 +1643,10 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         ProcessPendingSaveStateOnEmuThread();
+        if (frame_limit_dirty_.exchange(false, std::memory_order_acq_rel)) {
+            const bool fl = frame_limit_enabled_.load(std::memory_order_acquire);
+            Settings::values.frame_limit.SetValue(fl ? 100.0 : 0.0);
+        }
 
         if (IsPauseRequested()) {
             bool has_save_task = false;

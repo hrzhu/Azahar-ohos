@@ -84,7 +84,7 @@ public:
 
     /// Updates surface handle and/or pixel dimensions from UI thread (caller holds surface_mutex)
     bool OnSurfaceChanged(OHNativeWindow* surface, int width, int height,
-                          const ScreenLayoutConfig& layout_config);
+                          const ScreenLayoutConfig& layout_config, bool apply_immediately = true);
 
     /// Thread-safe runtime layout preset / safe-area update (never tears active draw)
     void SetLayoutConfig(const ScreenLayoutConfig& layout_config, bool apply_immediately);

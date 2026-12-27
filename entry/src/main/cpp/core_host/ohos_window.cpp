@@ -418,7 +418,8 @@ void EmuWindow_OHOS::SetLayoutConfig(const ScreenLayoutConfig& layout_config,
 }
 
 bool EmuWindow_OHOS::OnSurfaceChanged(OHNativeWindow* surface, int width, int height,
-                                      const ScreenLayoutConfig& layout_config) {
+                                      const ScreenLayoutConfig& layout_config,
+                                      bool apply_immediately) {
     QueryNativeWindowSize(surface, width, height);
     const int next_w = width > 0 ? width : window_width;
     const int next_h = height > 0 ? height : window_height;
@@ -441,8 +442,8 @@ bool EmuWindow_OHOS::OnSurfaceChanged(OHNativeWindow* surface, int width, int he
         surface_rebind_pending.store(true, std::memory_order_release);
     }
 
-    // Apply immediately when dimensions change so swapchain recreation sees updated width/height
-    RecomputeLayout(next_w, next_h, layout_config, /*apply_immediately=*/true);
+    // Defer layout publication while Running so GPU/emulation thread applies it in PollEvents()
+    RecomputeLayout(next_w, next_h, layout_config, apply_immediately);
     return true;
 }
 
@@ -479,10 +480,13 @@ EmuWindow_OHOS_Vulkan::EmuWindow_OHOS_Vulkan(OHNativeWindow* surface, int width,
 
 void EmuWindow_OHOS_Vulkan::PollEvents() {
     CommitPendingLayout();
+    // Never release host_window while VkSurfaceKHR is still active; CoreRunner::OnSurfaceCreated
+    // stops the active session cleanly before replacing an OHNativeWindow with a new surfaceId.
     if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
-        ReleaseHostWindow();
-        host_window = std::exchange(pending_window, nullptr);
-        window_info.render_surface = host_window;
+        if (pending_window) {
+            OH_NativeWindow_NativeObjectUnreference(pending_window);
+            pending_window = nullptr;
+        }
     }
 }
 
@@ -641,22 +645,15 @@ void EmuWindow_OHOS_GLES::DestroyContext() {
 }
 
 std::unique_ptr<Frontend::GraphicsContext> EmuWindow_OHOS_GLES::CreateSharedContext() const {
-    return std::make_unique<SharedContext_OHOS_GLES>(egl_display, egl_config, egl_context);
+    auto ctx = std::make_unique<SharedContext_OHOS_GLES>(egl_display, egl_config, egl_context);
+    if (!ctx->IsValid()) {
+        return nullptr;
+    }
+    return ctx;
 }
 
 void EmuWindow_OHOS_GLES::PollEvents() {
     CommitPendingLayout();
-    if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
-        DestroyWindowSurface();
-        ReleaseHostWindow();
-        host_window = std::exchange(pending_window, nullptr);
-        window_info.render_surface = host_window;
-        if (host_window) {
-            CreateWindowSurface();
-            presenting_state.store(PresentingState::Initial, std::memory_order_release);
-        }
-    }
-
     {
         std::scoped_lock lock{frame_mutex_};
         frame_ready_ = true;
@@ -667,10 +664,11 @@ void EmuWindow_OHOS_GLES::PollEvents() {
 bool EmuWindow_OHOS_GLES::WaitForFrame(std::chrono::milliseconds timeout) {
     std::unique_lock lock{frame_mutex_};
     frame_cv_.wait_for(lock, timeout, [this] {
-        return frame_ready_ ||
+        return frame_ready_ || surface_rebind_pending.load(std::memory_order_acquire) ||
                presenting_state.load(std::memory_order_acquire) == PresentingState::Stopped;
     });
-    return std::exchange(frame_ready_, false);
+    return std::exchange(frame_ready_, false) ||
+           surface_rebind_pending.load(std::memory_order_acquire);
 }
 
 void EmuWindow_OHOS_GLES::DonePresenting() {
@@ -687,6 +685,24 @@ void EmuWindow_OHOS_GLES::StopPresenting() {
 }
 
 void EmuWindow_OHOS_GLES::TryPresenting() {
+    // Caller (PresentThreadMain) holds surface_mutex_. Perform any pending EGL window surface
+    // rebind exclusively on the presenting thread so egl_surface & surface_current_ never race.
+    if (surface_rebind_pending.exchange(false, std::memory_order_acq_rel)) {
+        if (surface_current_ && egl_display != EGL_NO_DISPLAY) {
+            eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            surface_current_ = false;
+        }
+        DestroyWindowSurface();
+        ReleaseHostWindow();
+        host_window = std::exchange(pending_window, nullptr);
+        window_info.render_surface = host_window;
+        if (host_window && CreateWindowSurface()) {
+            (void)eglSurfaceAttrib(egl_display, egl_surface, EGL_SWAP_BEHAVIOR,
+                                   EGL_BUFFER_DESTROYED);
+            presenting_state.store(PresentingState::Initial, std::memory_order_release);
+        }
+    }
+
     if (!system_.IsPoweredOn() || egl_display == EGL_NO_DISPLAY || egl_surface == EGL_NO_SURFACE) {
         return;
     }

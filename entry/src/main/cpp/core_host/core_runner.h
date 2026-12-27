@@ -287,10 +287,12 @@ private:
     std::atomic<bool> async_shader_compilation_{false};
     std::atomic<int32_t> resolution_factor_{1};
     std::atomic<bool> frame_limit_enabled_{true};
+    std::atomic<bool> frame_limit_dirty_{false};
     std::atomic<bool> spirv_shader_gen_{true};
     std::atomic<bool> disable_spirv_optimizer_{true};
     std::atomic<bool> use_disk_shader_cache_{true};
     std::atomic<RunnerState> state_{RunnerState::Idle};
+    std::atomic<bool> emu_thread_active_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> exclusive_task_active_{false};
     std::atomic<bool> present_stop_{false};
