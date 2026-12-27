@@ -14,6 +14,10 @@ import {
 } from '../store/ControlPreferencesStore';
 import { GameEntry, GameLibraryStore } from '../store/GameLibraryStore';
 import {
+  APP_STORAGE_IS_PUBLIC_STORAGE,
+  APP_STORAGE_PUBLIC_ERROR_HINT
+} from '../store/StoragePreferencesStore';
+import {
   APP_STORAGE_IS_DARK,
   APP_STORAGE_THEME_ID,
   getM3Palette,
@@ -40,6 +44,12 @@ import {
   SaveDirStat,
   SaveOverview
 } from '../utils/SaveBackupUtil';
+import {
+  ensurePublicDownloadDirectory,
+  EnsurePublicDirResult,
+  PUBLIC_DISPLAY_ROOT,
+  SANDBOX_DISPLAY_ROOT
+} from '../utils/UserDataDirManager';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharSettingsUI';
@@ -94,10 +104,13 @@ struct SettingsPage {
 
   @State saveOverview: SaveOverview = {
     userDir: '',
+    isPublicStorage: false,
+    displayRoot: SANDBOX_DISPLAY_ROOT,
     items: [],
     totalFileCount: 0,
     totalBytes: 0,
   };
+  @State isSwitchingStorage: boolean = false;
   @State isExporting: boolean = false;
   @State isClearingLibrary: boolean = false;
   @State libraryEntryCount: number = 0;
@@ -109,6 +122,8 @@ struct SettingsPage {
 
   @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
+  @StorageProp(APP_STORAGE_IS_PUBLIC_STORAGE) isPublicStorage: boolean = false;
+  @StorageProp(APP_STORAGE_PUBLIC_ERROR_HINT) publicStorageErrorHint: string = '';
 
   private mainWindow: window.Window | null = null;
   private isDisappeared: boolean = false;
@@ -488,6 +503,38 @@ struct SettingsPage {
     await this.controlStore.setAutoHidePadOnGamepad(enabled);
   }
 
+  private async handleTapStorageDirectory(): Promise<void> {
+    if (this.isSwitchingStorage) {
+      return;
+    }
+    if (this.isPublicStorage) {
+      this.showInfoDialog(
+        '公共数据存储目录',
+        `当前目录：${PUBLIC_DISPLAY_ROOT}\n实际路径：${this.saveOverview.userDir}\n\n可在系统「文件管理 → 浏览 → 我的手机 → Download → 素荣」中直接访问：\n• sdmc/：游戏原生存档与已安装 CIA\n• nand/：系统数据\n• states/：即时存档\n• log/：运行日志（surong_log.txt）\n• cheats/、load/、shaders/、config/\n\n卸载应用不会清除此目录中的存档与日志。`
+      );
+      return;
+    }
+
+    const ctx: common.UIAbilityContext | null = this.getAbilityContext();
+    if (ctx === null) {
+      return;
+    }
+    this.isSwitchingStorage = true;
+    try {
+      const res: EnsurePublicDirResult = await ensurePublicDownloadDirectory(ctx, true);
+      this.refreshSaveOverview();
+      if (res.ok) {
+        this.showToast(`已切换至公共目录：${PUBLIC_DISPLAY_ROOT}`);
+      } else if (res.cancelled) {
+        this.showToast('已取消切换，继续使用应用沙箱');
+      } else {
+        this.showInfoDialog('无法启用公共目录', res.message);
+      }
+    } finally {
+      this.isSwitchingStorage = false;
+    }
+  }
+
   private async handleExportSaves(): Promise<void> {
     if (this.isExporting) {
       return;
@@ -510,7 +557,7 @@ struct SettingsPage {
       if (result.ok) {
         this.showInfoDialog(
           '导出存档备份成功',
-          `已将沙箱内的非空存档打包导出为：\n${result.exportedFileName}（${formatFileSize(result.exportedBytes)}）\n\n可在系统「文件管理」对应目录中查看。沙箱原存档保持不变。`
+          `已将当前目录内的非空存档打包导出为：\n${result.exportedFileName}（${formatFileSize(result.exportedBytes)}）\n\n可在系统「文件管理」对应目录中查看。原存档保持不变。`
         );
       } else {
         this.showInfoDialog('导出失败', result.message);
@@ -1144,17 +1191,34 @@ struct SettingsPage {
             this.sectionHeaderBuilder({
               title: '数据管理',
               subtitle: this.saveOverview.totalFileCount > 0
-                ? `沙箱存档共 ${this.saveOverview.totalFileCount} 个文件 · ${formatFileSize(this.saveOverview.totalBytes)}`
-                : '当前沙箱存档目录为空',
+                ? `${this.saveOverview.displayRoot} · 共 ${this.saveOverview.totalFileCount} 个文件（${formatFileSize(this.saveOverview.totalBytes)}）`
+                : `${this.saveOverview.displayRoot} · 当前目录为空`,
+            })
+
+            this.valueRowBuilder({
+              title: this.isSwitchingStorage ? '正在启用公共目录...' : '数据存储目录',
+              description: this.isPublicStorage
+                ? '已在系统「文件管理」公开，可直接导入/导出存档、即时存档与日志；卸载应用会保留目录数据'
+                : (this.publicStorageErrorHint.length > 0
+                  ? `${this.publicStorageErrorHint} 点此重试启用公共目录。`
+                  : `当前处于应用沙箱，点击一键切换至 ${PUBLIC_DISPLAY_ROOT}`),
+              valueText: this.isPublicStorage
+                ? `${PUBLIC_DISPLAY_ROOT}（公共存储）`
+                : `${SANDBOX_DISPLAY_ROOT}（沙箱降级）`,
+              onTap: () => {
+                this.handleTapStorageDirectory();
+              },
+              isDanger: false,
+              busy: this.isSwitchingStorage,
             })
 
             ForEach(this.saveOverview.items, (stat: SaveDirStat) => {
               this.saveDirRowBuilder(stat)
-            }, (stat: SaveDirStat) => `${stat.key}_${stat.fileCount}_${stat.totalBytes}`)
+            }, (stat: SaveDirStat) => `${stat.key}_${stat.displayPath}_${stat.fileCount}_${stat.totalBytes}`)
 
             this.valueRowBuilder({
               title: this.isExporting ? '正在打包导出存档...' : '导出存档备份 (.zip)',
-              description: '将非空的 sdmc、nand 与 states 目录打包为 .zip 导出至公共目录，不修改沙箱原存档',
+              description: '将非空的 sdmc、nand 与 states 目录打包为 .zip 导出，便于整包分享或异机备份，不修改原存档',
               valueText: '',
               onTap: () => {
                 this.handleExportSaves();

@@ -6,6 +6,12 @@ import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import azaharNapi, { SaveDirectories } from 'libentry.so';
+import {
+  formatUserDirDisplayRoot,
+  isPublicDownloadPath,
+  PUBLIC_DISPLAY_ROOT,
+  SANDBOX_DISPLAY_ROOT
+} from './UserDataDirManager';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharSaveBackup';
@@ -26,6 +32,8 @@ export interface SaveDirStat {
 
 export interface SaveOverview {
   userDir: string;
+  isPublicStorage: boolean;
+  displayRoot: string;
   items: SaveDirStat[];
   totalFileCount: number;
   totalBytes: number;
@@ -53,14 +61,17 @@ function stripTrailingSlash(path: string): string {
   return out;
 }
 
-function formatShortSandboxPath(fullPath: string, fallbackSubdir: string): string {
+function formatShortDisplayPath(fullPath: string, fallbackSubdir: string): string {
   const clean: string = stripTrailingSlash(fullPath);
+  if (isPublicDownloadPath(clean)) {
+    return `${PUBLIC_DISPLAY_ROOT}/${fallbackSubdir}`;
+  }
   const marker: string = '/files/surong';
   const idx: number = clean.indexOf(marker);
   if (idx >= 0) {
     return `应用沙箱${clean.substring(idx)}`;
   }
-  return `应用沙箱/files/surong/${fallbackSubdir}`;
+  return `${SANDBOX_DISPLAY_ROOT}/${fallbackSubdir}`;
 }
 
 function walkDirectoryStats(dirPath: string, acc: DirStatsAccumulator): void {
@@ -114,7 +125,7 @@ function buildSingleDirStat(
     label: label,
     description: description,
     path: cleanPath,
-    displayPath: formatShortSandboxPath(cleanPath, key),
+    displayPath: formatShortDisplayPath(cleanPath, key),
     exists: exists,
     fileCount: acc.fileCount,
     totalBytes: acc.totalBytes,
@@ -127,6 +138,7 @@ export function inspectSaveDirectories(): SaveOverview {
     sdmcDir: '',
     nandDir: '',
     statesDir: '',
+    logDir: '',
   };
   try {
     dirs = azaharNapi.getSaveDirectories();
@@ -152,13 +164,22 @@ export function inspectSaveDirectories(): SaveOverview {
     '悬浮菜单 1~2 号快捷即时存档槽位',
     dirs.statesDir
   );
+  const log: SaveDirStat = buildSingleDirStat(
+    'log',
+    'log/（运行日志）',
+    '运行诊断日志（surong_log.txt），便于问题排查',
+    dirs.logDir
+  );
 
-  const items: SaveDirStat[] = [sdmc, nand, states];
+  const cleanUserDir: string = stripTrailingSlash(dirs.userDir);
+  const items: SaveDirStat[] = [sdmc, nand, states, log];
   return {
-    userDir: stripTrailingSlash(dirs.userDir),
+    userDir: cleanUserDir,
+    isPublicStorage: isPublicDownloadPath(cleanUserDir),
+    displayRoot: formatUserDirDisplayRoot(cleanUserDir),
     items: items,
-    totalFileCount: sdmc.fileCount + nand.fileCount + states.fileCount,
-    totalBytes: sdmc.totalBytes + nand.totalBytes + states.totalBytes,
+    totalFileCount: sdmc.fileCount + nand.fileCount + states.fileCount + log.fileCount,
+    totalBytes: sdmc.totalBytes + nand.totalBytes + states.totalBytes + log.totalBytes,
   };
 }
 
@@ -204,7 +225,7 @@ export async function exportSavesAsZip(
   const nonEmptyDirs: string[] = [];
   for (let i: number = 0; i < overview.items.length; i++) {
     const item: SaveDirStat = overview.items[i];
-    if (item.exists && item.fileCount > 0 && item.path.length > 0) {
+    if (item.key !== 'log' && item.exists && item.fileCount > 0 && item.path.length > 0) {
       nonEmptyDirs.push(item.path);
     }
   }
