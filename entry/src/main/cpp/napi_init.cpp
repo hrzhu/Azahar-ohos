@@ -162,10 +162,10 @@ napi_value Add(napi_env env, napi_callback_info info) {
     return MakeDouble(env, value0 + value1);
 }
 
-// initEnv(filesDir: string, resMgr?: resourceManager.ResourceManager): string
+// initEnv(filesDir: string, resMgr?: resourceManager.ResourceManager, userDirOverride?: string): string
 napi_value InitEnv(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
         napi_throw_type_error(env, nullptr, "initEnv requires filesDir string");
         return nullptr;
@@ -185,13 +185,72 @@ napi_value InitEnv(napi_env env, napi_callback_info info) {
         }
     }
 
-    const std::string default_rom =
-        AzaharOhos::CoreRunner::GetInstance().InitializeEnvironment(files_dir, native_res_mgr);
+    std::string user_dir_override;
+    if (argc >= 3 && argv[2] != nullptr) {
+        napi_valuetype dir_type = napi_undefined;
+        if (napi_typeof(env, argv[2], &dir_type) == napi_ok && dir_type == napi_string) {
+            (void)GetStdStringArg(env, argv[2], user_dir_override);
+        }
+    }
+
+    const std::string default_rom = AzaharOhos::CoreRunner::GetInstance().InitializeEnvironment(
+        files_dir, native_res_mgr, user_dir_override);
 
     if (native_res_mgr) {
         OH_ResourceManager_ReleaseNativeResourceManager(native_res_mgr);
     }
     return MakeString(env, default_rom);
+}
+
+// probeDirectoryWritable(dirPath: string): DirectoryProbeResult
+napi_value ProbeDirectoryWritable(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "probeDirectoryWritable requires dirPath string");
+        return nullptr;
+    }
+    std::string dir_path;
+    if (!GetStdStringArg(env, argv[0], dir_path)) {
+        napi_throw_type_error(env, nullptr, "dirPath must be a string");
+        return nullptr;
+    }
+    const auto res = AzaharOhos::CoreRunner::GetInstance().ProbeDirectoryWritable(dir_path);
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, res.ok));
+    napi_set_named_property(env, obj, "errnoCode", MakeInt32(env, res.errno_code));
+    napi_set_named_property(env, obj, "stage", MakeString(env, res.stage));
+    napi_set_named_property(env, obj, "message", MakeString(env, res.message));
+    return obj;
+}
+
+// switchUserDirectory(newUserDir: string): SwitchUserDirResult
+napi_value SwitchUserDirectory(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "switchUserDirectory requires newUserDir string");
+        return nullptr;
+    }
+    std::string new_user_dir;
+    if (!GetStdStringArg(env, argv[0], new_user_dir)) {
+        napi_throw_type_error(env, nullptr, "newUserDir must be a string");
+        return nullptr;
+    }
+    std::string err_msg;
+    const bool ok = AzaharOhos::CoreRunner::GetInstance().SwitchUserDirectory(new_user_dir, err_msg);
+    const auto dirs = AzaharOhos::CoreRunner::GetInstance().GetSaveDirectories();
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "ok", MakeBool(env, ok));
+    napi_set_named_property(env, obj, "userDir", MakeString(env, dirs.user_dir));
+    napi_set_named_property(env, obj, "message", MakeString(env, err_msg));
+    return obj;
 }
 
 // getSaveDirectories(): SaveDirectories
@@ -205,6 +264,7 @@ napi_value GetSaveDirectories(napi_env env, napi_callback_info /*info*/) {
     napi_set_named_property(env, obj, "sdmcDir", MakeString(env, dirs.sdmc_dir));
     napi_set_named_property(env, obj, "nandDir", MakeString(env, dirs.nand_dir));
     napi_set_named_property(env, obj, "statesDir", MakeString(env, dirs.states_dir));
+    napi_set_named_property(env, obj, "logDir", MakeString(env, dirs.log_dir));
     return obj;
 }
 
@@ -1616,6 +1676,10 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initEnv", nullptr, InitEnv, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"probeDirectoryWritable", nullptr, ProbeDirectoryWritable, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"switchUserDirectory", nullptr, SwitchUserDirectory, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
         {"getSaveDirectories", nullptr, GetSaveDirectories, nullptr, nullptr, nullptr, napi_default,
          nullptr},
         {"resolveTestRomPath", nullptr, ResolveTestRomPath, nullptr, nullptr, nullptr, napi_default,

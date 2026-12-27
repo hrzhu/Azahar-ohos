@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <dirent.h>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -52,6 +55,40 @@
 namespace AzaharOhos {
 
 namespace {
+
+constexpr const char* kLogFileName = "surong_log.txt";
+
+std::string NormalizeDirPathWithTrailingSlash(const std::string& raw_path) {
+    std::string clean = raw_path;
+    while (clean.size() > 1 && clean.back() == '/') {
+        clean.pop_back();
+    }
+    if (!clean.empty() && clean.back() != '/') {
+        clean.push_back('/');
+    }
+    return clean;
+}
+
+std::string StripTrailingSlashes(const std::string& raw_path) {
+    std::string clean = raw_path;
+    while (clean.size() > 1 && clean.back() == '/') {
+        clean.pop_back();
+    }
+    return clean;
+}
+
+void EnsureUserSubdirectories() {
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::NANDDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SysDataDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::StatesDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::LogDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::CheatsDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::LoadDir));
+    (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::DumpDir));
+}
 
 const char* BackendDisplayName(GraphicsBackend backend) {
     return backend == GraphicsBackend::Vulkan ? "Vulkan" : "OpenGL ES 3.2";
@@ -160,17 +197,195 @@ CoreRunner::~CoreRunner() {
     cached_surface_height_.store(0, std::memory_order_release);
 }
 
+DirectoryProbeResult CoreRunner::ProbeDirectoryWritable(const std::string& dir_path) const {
+    if (dir_path.empty() || dir_path[0] != '/') {
+        return {false, EINVAL, "validate", "目录路径必须为绝对路径"};
+    }
+
+    const std::string base = StripTrailingSlashes(dir_path);
+    struct stat base_st{};
+    if (::stat(base.c_str(), &base_st) != 0) {
+        const int st_err = errno;
+        if (st_err != ENOENT || !FileUtil::CreateFullPath(base + "/")) {
+            const int err = (st_err == ENOENT) ? errno : st_err;
+            const std::string msg = std::strerror(err) ? std::strerror(err) : "stat failed";
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "ProbeDirectoryWritable failed at base_stat path=%{public}s errno=%{public}d (%{public}s)",
+                         base.c_str(), err, msg.c_str());
+            return {false, err, "base_stat", msg};
+        }
+        if (::stat(base.c_str(), &base_st) != 0) {
+            const int err = errno;
+            const std::string msg = std::strerror(err) ? std::strerror(err) : "stat failed";
+            return {false, err, "base_stat", msg};
+        }
+    }
+    if (!S_ISDIR(base_st.st_mode)) {
+        return {false, ENOTDIR, "base_stat", "目标路径不是目录"};
+    }
+
+    static std::atomic<uint64_t> probe_seq{0};
+    const uint64_t seq = probe_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::string probe_dir =
+        fmt::format("{}/.surong_probe_{}_{}", base, static_cast<long>(::getpid()), seq);
+    const std::string file_a = probe_dir + "/a.tmp";
+    const std::string file_b = probe_dir + "/b.tmp";
+
+    bool dir_created = false;
+    SCOPE_EXIT({
+        if (dir_created) {
+            (void)::unlink(file_a.c_str());
+            (void)::unlink(file_b.c_str());
+            (void)::rmdir(probe_dir.c_str());
+        }
+    });
+
+    auto fail_with_errno = [&](const char* stage, int err) -> DirectoryProbeResult {
+        const std::string msg = std::strerror(err) ? std::strerror(err) : "POSIX error";
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "ProbeDirectoryWritable failed at %{public}s path=%{public}s errno=%{public}d (%{public}s)",
+                     stage, base.c_str(), err, msg.c_str());
+        return {false, err, stage, msg};
+    };
+
+    if (::mkdir(probe_dir.c_str(), 0775) != 0) {
+        return fail_with_errno("mkdir", errno);
+    }
+    dir_created = true;
+
+    constexpr const char kPayload[] = "surong-posix-probe-ok";
+    constexpr std::size_t kPayloadLen = sizeof(kPayload) - 1;
+
+    FILE* wfp = std::fopen(file_a.c_str(), "wb");
+    if (!wfp) {
+        return fail_with_errno("fopen_write", errno);
+    }
+    const std::size_t written = std::fwrite(kPayload, 1, kPayloadLen, wfp);
+    const int flush_rc = std::fflush(wfp);
+    const int close_rc = std::fclose(wfp);
+    if (written != kPayloadLen || flush_rc != 0 || close_rc != 0) {
+        return fail_with_errno("fwrite", errno != 0 ? errno : EIO);
+    }
+
+    struct stat file_st{};
+    if (::stat(file_a.c_str(), &file_st) != 0) {
+        return fail_with_errno("stat", errno);
+    }
+    if (static_cast<std::size_t>(file_st.st_size) != kPayloadLen) {
+        return {false, EIO, "stat", "写入字节数与 stat 大小不一致"};
+    }
+
+    if (::rename(file_a.c_str(), file_b.c_str()) != 0) {
+        return fail_with_errno("rename", errno);
+    }
+
+    FILE* rfp = std::fopen(file_b.c_str(), "rb");
+    if (!rfp) {
+        return fail_with_errno("fopen_read", errno);
+    }
+    char read_buf[sizeof(kPayload)] = {};
+    const std::size_t read_n = std::fread(read_buf, 1, kPayloadLen, rfp);
+    (void)std::fclose(rfp);
+    if (read_n != kPayloadLen || std::memcmp(read_buf, kPayload, kPayloadLen) != 0) {
+        return {false, EIO, "fread", "回读校验内容不一致"};
+    }
+
+    DIR* dirp = ::opendir(probe_dir.c_str());
+    if (!dirp) {
+        return fail_with_errno("opendir", errno);
+    }
+    bool saw_file_b = false;
+    while (struct dirent* ent = ::readdir(dirp)) {
+        if (std::strcmp(ent->d_name, "b.tmp") == 0) {
+            saw_file_b = true;
+            break;
+        }
+    }
+    (void)::closedir(dirp);
+    if (!saw_file_b) {
+        return {false, ENOENT, "readdir", "目录遍历未发现探针文件"};
+    }
+
+    if (::unlink(file_b.c_str()) != 0) {
+        return fail_with_errno("unlink", errno);
+    }
+    if (::rmdir(probe_dir.c_str()) != 0) {
+        return fail_with_errno("rmdir", errno);
+    }
+    dir_created = false;
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "ProbeDirectoryWritable passed: %{public}s", base.c_str());
+    return {true, 0, "ok", "ok"};
+}
+
+bool CoreRunner::SwitchUserDirectory(const std::string& new_user_dir, std::string& out_error) {
+    if (!TryBeginExclusiveTask()) {
+        out_error = "请先停止当前游戏或等待安装任务完成后再切换数据目录";
+        return false;
+    }
+    SCOPE_EXIT({ EndExclusiveTask(); });
+
+    const DirectoryProbeResult probe = ProbeDirectoryWritable(new_user_dir);
+    if (!probe.ok) {
+        out_error = fmt::format("{} (errno={}): {}", probe.stage, probe.errno_code, probe.message);
+        return false;
+    }
+
+    const std::string normalized = NormalizeDirPathWithTrailingSlash(new_user_dir);
+    {
+        std::scoped_lock lock(state_mutex_);
+        if (env_initialized_ && user_dir_ == normalized) {
+            EnsureUserSubdirectories();
+            return true;
+        }
+        (void)FileUtil::CreateFullPath(normalized);
+        FileUtil::SetUserPath(normalized);
+        user_dir_ = normalized;
+        EnsureUserSubdirectories();
+
+        if (env_initialized_) {
+            Common::Log::ReopenFileBackend(kLogFileName);
+        } else {
+            Settings::values.log_filter.SetValue("*:Info");
+            Common::Log::Initialize(kLogFileName);
+            Common::Log::Start();
+            Common::Log::Filter filter;
+            filter.ParseFilterString(Settings::values.log_filter.GetValue());
+            Common::Log::SetGlobalFilter(filter);
+            env_initialized_ = true;
+        }
+    }
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Switched user directory -> %{public}s (log=%{public}s%{public}s)",
+                 normalized.c_str(),
+                 FileUtil::GetUserPath(FileUtil::UserPath::LogDir).c_str(),
+                 kLogFileName);
+    return true;
+}
+
 std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
-                                              NativeResourceManager* res_mgr) {
+                                              NativeResourceManager* res_mgr,
+                                              const std::string& user_dir_override) {
+    std::string normalized_override;
+    if (!user_dir_override.empty()) {
+        const DirectoryProbeResult probe = ProbeDirectoryWritable(user_dir_override);
+        if (probe.ok) {
+            normalized_override = NormalizeDirPathWithTrailingSlash(user_dir_override);
+        } else {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "userDirOverride unavailable (%{public}s errno=%{public}d), falling back to sandbox",
+                         probe.stage.c_str(), probe.errno_code);
+        }
+    }
+
     std::string user_dir_local;
     std::string roms_dir_local;
     {
         std::scoped_lock lock(state_mutex_);
-        files_dir_ = files_dir;
-        if (!files_dir_.empty() && files_dir_.back() == '/') {
-            files_dir_.pop_back();
-        }
-        user_dir_ = files_dir_ + "/surong/";
+        files_dir_ = StripTrailingSlashes(files_dir);
+        user_dir_ = normalized_override.empty() ? (files_dir_ + "/surong/") : normalized_override;
         roms_dir_ = files_dir_ + "/roms/";
         user_dir_local = user_dir_;
         roms_dir_local = roms_dir_;
@@ -180,23 +395,17 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
 
         if (!env_initialized_) {
             FileUtil::SetUserPath(user_dir_);
+            EnsureUserSubdirectories();
             Settings::values.log_filter.SetValue("*:Info");
-            Common::Log::Initialize();
+            Common::Log::Initialize(kLogFileName);
             Common::Log::Start();
             Common::Log::Filter filter;
             filter.ParseFilterString(Settings::values.log_filter.GetValue());
             Common::Log::SetGlobalFilter(filter);
             env_initialized_ = true;
+        } else {
+            EnsureUserSubdirectories();
         }
-
-        // Pre-create sdmc/, nand/, sysdata/, config/, shaders/, states/ under <filesDir>/surong/
-        // so native 3DS game saves & system archives always flush cleanly into the app sandbox.
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir));
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::NANDDir));
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::SysDataDir));
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir));
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir));
-        (void)FileUtil::CreateFullPath(FileUtil::GetUserPath(FileUtil::UserPath::StatesDir));
     }
 
     const std::string default_test_rom = roms_dir_local + "test.3dsx";
@@ -207,10 +416,11 @@ std::string CoreRunner::InitializeEnvironment(const std::string& files_dir,
 
     const std::string resolved = ResolveDefaultRomPath();
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "Environment ready: userDir=%{public}s sdmc=%{public}s nand=%{public}s",
+                 "Environment ready: userDir=%{public}s sdmc=%{public}s nand=%{public}s log=%{public}s",
                  user_dir_local.c_str(),
                  FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir).c_str(),
-                 FileUtil::GetUserPath(FileUtil::UserPath::NANDDir).c_str());
+                 FileUtil::GetUserPath(FileUtil::UserPath::NANDDir).c_str(),
+                 FileUtil::GetUserPath(FileUtil::UserPath::LogDir).c_str());
     return resolved;
 }
 
@@ -223,6 +433,7 @@ SaveDirectories CoreRunner::GetSaveDirectories() const {
     dirs.sdmc_dir = FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir);
     dirs.nand_dir = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir);
     dirs.states_dir = FileUtil::GetUserPath(FileUtil::UserPath::StatesDir);
+    dirs.log_dir = FileUtil::GetUserPath(FileUtil::UserPath::LogDir);
     return dirs;
 }
 

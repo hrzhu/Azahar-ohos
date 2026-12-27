@@ -41,6 +41,14 @@ struct SaveDirectories {
     std::string sdmc_dir;
     std::string nand_dir;
     std::string states_dir;
+    std::string log_dir;
+};
+
+struct DirectoryProbeResult {
+    bool ok{false};
+    int32_t errno_code{0};
+    std::string stage;
+    std::string message;
 };
 
 constexpr int32_t kMinSaveStateSlot = 1;
@@ -96,13 +104,21 @@ class CoreRunner {
 public:
     static CoreRunner& GetInstance();
 
-    /// Initializes sandbox directories (<filesDir>/surong/{sdmc,nand,sysdata,config,shaders,states}
-    /// and <filesDir>/roms), starts Common::Log, extracts rawfile/test.3dsx if bundled, and returns
-    /// a default test ROM path.
+    /// Initializes user directories (either validated `user_dir_override` or sandbox fallback
+    /// `<filesDir>/surong/` plus `<filesDir>/roms`), starts Common::Log (`surong_log.txt`),
+    /// extracts rawfile/test.3dsx if bundled, and returns a default test ROM path.
     std::string InitializeEnvironment(const std::string& files_dir,
-                                      NativeResourceManager* res_mgr = nullptr);
+                                      NativeResourceManager* res_mgr = nullptr,
+                                      const std::string& user_dir_override = "");
 
-    /// Returns resolved paths for userDir (<filesDir>/surong/), sdmcDir, and nandDir.
+    /// Verifies native POSIX read/write/mkdir/rename/opendir/unlink capability on `dir_path`.
+    DirectoryProbeResult ProbeDirectoryWritable(const std::string& dir_path) const;
+
+    /// Switches the active user directory while idle, updating all FileUtil::UserPath entries and
+    /// reopening the log file backend into the new `log/` directory.
+    bool SwitchUserDirectory(const std::string& new_user_dir, std::string& out_error);
+
+    /// Returns resolved paths for userDir, sdmcDir, nandDir, statesDir, and logDir.
     SaveDirectories GetSaveDirectories() const;
 
     /// Scans <filesDir>/roms for any .3ds/.cci/.cxi/.3dsx file or falls back to test.3dsx.

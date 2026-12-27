@@ -113,6 +113,20 @@ export interface SaveDirectories {
   sdmcDir: string;
   nandDir: string;
   statesDir: string;
+  logDir: string;
+}
+
+export interface DirectoryProbeResult {
+  ok: boolean;
+  errnoCode: number;
+  stage: string;
+  message: string;
+}
+
+export interface SwitchUserDirResult {
+  ok: boolean;
+  userDir: string;
+  message: string;
 }
 
 export interface LaunchResult {
@@ -212,7 +226,9 @@ export interface RuntimeStats {
 }
 
 export const add: (a: number, b: number) => number;
-export const initEnv: (filesDir: string, resMgr?: Object) => string;
+export const initEnv: (filesDir: string, resMgr?: Object, userDirOverride?: string) => string;
+export const probeDirectoryWritable: (dirPath: string) => DirectoryProbeResult;
+export const switchUserDirectory: (newUserDir: string) => SwitchUserDirResult;
 export const getSaveDirectories: () => SaveDirectories;
 export const resolveTestRomPath: () => string;
 export const listTestRoms: () => string[];
