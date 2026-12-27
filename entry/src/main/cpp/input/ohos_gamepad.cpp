@@ -144,6 +144,34 @@ struct OhosGamepad::KitApi {
     std::vector<AxisMonitorPair> axis_monitors;
 };
 
+class OhosGamepad::CallbackGuard {
+public:
+    explicit CallbackGuard(OhosGamepad& owner) noexcept : owner_(owner) {
+        owner_.active_callbacks_.fetch_add(1, std::memory_order_seq_cst);
+        if (owner_.initialized_.load(std::memory_order_seq_cst)) {
+            api_ = owner_.api_.load(std::memory_order_acquire);
+        }
+    }
+
+    ~CallbackGuard() {
+        if (owner_.active_callbacks_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::scoped_lock lock(owner_.drain_mutex_);
+            owner_.drain_cv_.notify_all();
+        }
+    }
+
+    CallbackGuard(const CallbackGuard&) = delete;
+    CallbackGuard& operator=(const CallbackGuard&) = delete;
+
+    KitApi* Api() const noexcept {
+        return api_;
+    }
+
+private:
+    OhosGamepad& owner_;
+    KitApi* api_{nullptr};
+};
+
 OhosGamepad& OhosGamepad::GetInstance() {
     static OhosGamepad instance;
     return instance;
@@ -213,9 +241,10 @@ bool OhosGamepad::Initialize() {
 
     void* handle = ::dlopen(kGameControllerLibrary, RTLD_LAZY);
     if (!handle) {
+        const char* dl_err = ::dlerror();
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                     "GameControllerKit (%s) unavailable on this OS/API level: %{public}s",
-                     kGameControllerLibrary, ::dlerror() ? ::dlerror() : "unknown");
+                     "GameControllerKit (%{public}s) unavailable on this OS/API level: %{public}s",
+                     kGameControllerLibrary, dl_err ? dl_err : "unknown");
         kit_available_.store(false, std::memory_order_release);
         initialized_.store(true, std::memory_order_release);
         return false;
@@ -341,20 +370,20 @@ bool OhosGamepad::Initialize() {
                      "OH_GamePad_RightTrigger_UnregisterAxisInputMonitor");
 
     lib_handle_ = handle;
-    api_ = loaded;
+    api_.store(loaded, std::memory_order_release);
     kit_available_.store(true, std::memory_order_release);
-    initialized_.store(true, std::memory_order_release);
+    initialized_.store(true, std::memory_order_seq_cst);
 
     // Query currently attached controllers before registering hotplug & input callbacks
-    RefreshConnectedDevices();
+    RefreshConnectedDevicesLocked(loaded);
 
-    if (api_->register_device_monitor) {
-        const auto rc = api_->register_device_monitor(&OnDeviceMonitorCallback);
-        api_->device_monitor_registered = (rc == GAME_CONTROLLER_SUCCESS);
+    if (loaded->register_device_monitor) {
+        const auto rc = loaded->register_device_monitor(&OnDeviceMonitorCallback);
+        loaded->device_monitor_registered = (rc == GAME_CONTROLLER_SUCCESS);
     }
 
     int32_t btn_ok = 0;
-    for (auto& m : api_->button_monitors) {
+    for (auto& m : loaded->button_monitors) {
         if (m.reg && m.reg(m.cb) == GAME_CONTROLLER_SUCCESS) {
             m.registered = true;
             ++btn_ok;
@@ -362,7 +391,7 @@ bool OhosGamepad::Initialize() {
     }
 
     int32_t axis_ok = 0;
-    for (auto& m : api_->axis_monitors) {
+    for (auto& m : loaded->axis_monitors) {
         if (m.reg && m.reg(&OnAxisMonitorCallback) == GAME_CONTROLLER_SUCCESS) {
             m.registered = true;
             ++axis_ok;
@@ -383,30 +412,40 @@ bool OhosGamepad::Initialize() {
 
 void OhosGamepad::Shutdown() {
     std::scoped_lock lock(lifecycle_mutex_);
-    if (!initialized_.exchange(false, std::memory_order_acq_rel)) {
+    if (!initialized_.exchange(false, std::memory_order_seq_cst)) {
         return;
     }
 
-    if (api_) {
-        for (auto& m : api_->axis_monitors) {
+    KitApi* const api = api_.load(std::memory_order_acquire);
+    if (api) {
+        for (auto& m : api->axis_monitors) {
             if (m.registered && m.unreg) {
                 (void)m.unreg();
                 m.registered = false;
             }
         }
-        for (auto& m : api_->button_monitors) {
+        for (auto& m : api->button_monitors) {
             if (m.registered && m.unreg) {
                 (void)m.unreg();
                 m.registered = false;
             }
         }
-        if (api_->device_monitor_registered && api_->unregister_device_monitor) {
-            (void)api_->unregister_device_monitor();
-            api_->device_monitor_registered = false;
+        if (api->device_monitor_registered && api->unregister_device_monitor) {
+            (void)api->unregister_device_monitor();
+            api->device_monitor_registered = false;
         }
-        delete api_;
-        api_ = nullptr;
     }
+
+    // Wait for all in-flight Kit callbacks to finish before deleting KitApi or dlclose().
+    {
+        std::unique_lock<std::mutex> dlock(drain_mutex_);
+        drain_cv_.wait(dlock, [this] {
+            return active_callbacks_.load(std::memory_order_acquire) == 0;
+        });
+    }
+
+    api_.store(nullptr, std::memory_order_release);
+    delete api;
 
     if (lib_handle_) {
         ::dlclose(lib_handle_);
@@ -426,56 +465,56 @@ void OhosGamepad::Shutdown() {
 }
 
 void OhosGamepad::SetBackgrounded(bool backgrounded) {
+    std::scoped_lock slock(state_mutex_);
     backgrounded_.store(backgrounded, std::memory_order_release);
     if (backgrounded) {
-        std::scoped_lock slock(state_mutex_);
         ClearPressedStateLocked();
         OhosInputHub::GetInstance().ResetGamepadInputs();
     }
 }
 
-void OhosGamepad::RefreshConnectedDevices() {
-    if (!api_ || !api_->get_all_device_infos || !api_->all_device_infos_get_count ||
-        !api_->all_device_infos_get_device_info || !api_->destroy_all_device_infos) {
+void OhosGamepad::RefreshConnectedDevicesLocked(KitApi* api) {
+    if (!api || !api->get_all_device_infos || !api->all_device_infos_get_count ||
+        !api->all_device_infos_get_device_info || !api->destroy_all_device_infos) {
         return;
     }
 
     GameDevice_AllDeviceInfos* all_infos = nullptr;
-    const auto rc = api_->get_all_device_infos(&all_infos);
+    const auto rc = api->get_all_device_infos(&all_infos);
     if (rc != GAME_CONTROLLER_SUCCESS || !all_infos) {
         return;
     }
 
     int32_t count = 0;
-    if (api_->all_device_infos_get_count(all_infos, &count) == GAME_CONTROLLER_SUCCESS &&
+    if (api->all_device_infos_get_count(all_infos, &count) == GAME_CONTROLLER_SUCCESS &&
         count > 0) {
         std::scoped_lock slock(state_mutex_);
         for (int32_t i = 0; i < count; ++i) {
             GameDevice_DeviceInfo* info = nullptr;
-            if (api_->all_device_infos_get_device_info(all_infos, i, &info) !=
+            if (api->all_device_infos_get_device_info(all_infos, i, &info) !=
                     GAME_CONTROLLER_SUCCESS ||
                 !info) {
                 continue;
             }
 
             GameDevice_DeviceType dev_type = UNKNOWN;
-            if (api_->device_info_get_device_type) {
-                (void)api_->device_info_get_device_type(info, &dev_type);
+            if (api->device_info_get_device_type) {
+                (void)api->device_info_get_device_type(info, &dev_type);
             }
 
             char* raw_id = nullptr;
             char* raw_name = nullptr;
-            if (api_->device_info_get_device_id) {
-                (void)api_->device_info_get_device_id(info, &raw_id);
+            if (api->device_info_get_device_id) {
+                (void)api->device_info_get_device_id(info, &raw_id);
             }
-            if (api_->device_info_get_name) {
-                (void)api_->device_info_get_name(info, &raw_name);
+            if (api->device_info_get_name) {
+                (void)api->device_info_get_name(info, &raw_name);
             }
             const std::string dev_id = TakeKitString(raw_id);
             const std::string dev_name = TakeKitString(raw_name);
 
-            if (api_->destroy_device_info) {
-                (void)api_->destroy_device_info(&info);
+            if (api->destroy_device_info) {
+                (void)api->destroy_device_info(&info);
             }
 
             if (dev_type == GAME_PAD && !dev_id.empty()) {
@@ -489,7 +528,7 @@ void OhosGamepad::RefreshConnectedDevices() {
         }
     }
 
-    (void)api_->destroy_all_device_infos(&all_infos);
+    (void)api->destroy_all_device_infos(&all_infos);
 }
 
 void OhosGamepad::ClearPressedStateLocked() {
@@ -534,41 +573,43 @@ void OhosGamepad::RecordActivityLocked(const std::string& device_id) {
 }
 
 void OhosGamepad::HandleDeviceEvent(const void* raw_event) {
-    if (!initialized_.load(std::memory_order_acquire) || !api_ || !raw_event) {
+    CallbackGuard guard(*this);
+    KitApi* const api = guard.Api();
+    if (!api || !raw_event) {
         return;
     }
     const auto* event = static_cast<const GameDevice_DeviceEvent*>(raw_event);
 
     GameDevice_StatusChangedType status = OFFLINE;
-    if (!api_->device_event_get_changed_type ||
-        api_->device_event_get_changed_type(event, &status) != GAME_CONTROLLER_SUCCESS) {
+    if (!api->device_event_get_changed_type ||
+        api->device_event_get_changed_type(event, &status) != GAME_CONTROLLER_SUCCESS) {
         return;
     }
 
     GameDevice_DeviceInfo* info = nullptr;
-    if (!api_->device_event_get_device_info ||
-        api_->device_event_get_device_info(event, &info) != GAME_CONTROLLER_SUCCESS || !info) {
+    if (!api->device_event_get_device_info ||
+        api->device_event_get_device_info(event, &info) != GAME_CONTROLLER_SUCCESS || !info) {
         return;
     }
 
     GameDevice_DeviceType dev_type = UNKNOWN;
-    if (api_->device_info_get_device_type) {
-        (void)api_->device_info_get_device_type(info, &dev_type);
+    if (api->device_info_get_device_type) {
+        (void)api->device_info_get_device_type(info, &dev_type);
     }
 
     char* raw_id = nullptr;
     char* raw_name = nullptr;
-    if (api_->device_info_get_device_id) {
-        (void)api_->device_info_get_device_id(info, &raw_id);
+    if (api->device_info_get_device_id) {
+        (void)api->device_info_get_device_id(info, &raw_id);
     }
-    if (api_->device_info_get_name) {
-        (void)api_->device_info_get_name(info, &raw_name);
+    if (api->device_info_get_name) {
+        (void)api->device_info_get_name(info, &raw_name);
     }
     const std::string dev_id = TakeKitString(raw_id);
     const std::string dev_name = TakeKitString(raw_name);
 
-    if (api_->destroy_device_info) {
-        (void)api_->destroy_device_info(&info);
+    if (api->destroy_device_info) {
+        (void)api->destroy_device_info(&info);
     }
 
     if (dev_id.empty()) {
@@ -607,30 +648,34 @@ void OhosGamepad::HandleDeviceEvent(const void* raw_event) {
 }
 
 void OhosGamepad::HandleButtonEvent(const void* raw_event, int32_t fallback_key_code) {
-    if (!initialized_.load(std::memory_order_acquire) ||
-        backgrounded_.load(std::memory_order_acquire) || !api_ || !raw_event) {
+    CallbackGuard guard(*this);
+    KitApi* const api = guard.Api();
+    if (!api || !raw_event || backgrounded_.load(std::memory_order_acquire)) {
         return;
     }
     const auto* event = static_cast<const GamePad_ButtonEvent*>(raw_event);
 
     GamePad_Button_ActionType action = UP;
-    if (!api_->button_event_get_action ||
-        api_->button_event_get_action(event, &action) != GAME_CONTROLLER_SUCCESS) {
+    if (!api->button_event_get_action ||
+        api->button_event_get_action(event, &action) != GAME_CONTROLLER_SUCCESS) {
         return;
     }
 
     int32_t code = 0;
-    if (api_->button_event_get_code) {
-        (void)api_->button_event_get_code(event, &code);
+    if (api->button_event_get_code) {
+        (void)api->button_event_get_code(event, &code);
     }
 
     char* raw_id = nullptr;
-    if (api_->button_event_get_device_id) {
-        (void)api_->button_event_get_device_id(event, &raw_id);
+    if (api->button_event_get_device_id) {
+        (void)api->button_event_get_device_id(event, &raw_id);
     }
     const std::string dev_id = TakeKitString(raw_id);
 
     std::scoped_lock slock(state_mutex_);
+    if (backgrounded_.load(std::memory_order_acquire)) {
+        return;
+    }
     // Prefer the physical code reported by the kit when it has an explicit binding;
     // otherwise fall back to the monitor's canonical key code.
     int32_t effective_code = fallback_key_code;
@@ -654,21 +699,22 @@ void OhosGamepad::HandleButtonEvent(const void* raw_event, int32_t fallback_key_
 }
 
 void OhosGamepad::HandleAxisEvent(const void* raw_event) {
-    if (!initialized_.load(std::memory_order_acquire) ||
-        backgrounded_.load(std::memory_order_acquire) || !api_ || !raw_event) {
+    CallbackGuard guard(*this);
+    KitApi* const api = guard.Api();
+    if (!api || !raw_event || backgrounded_.load(std::memory_order_acquire)) {
         return;
     }
     const auto* event = static_cast<const GamePad_AxisEvent*>(raw_event);
 
     GamePad_AxisSourceType source = DPAD;
-    if (!api_->axis_event_get_source_type ||
-        api_->axis_event_get_source_type(event, &source) != GAME_CONTROLLER_SUCCESS) {
+    if (!api->axis_event_get_source_type ||
+        api->axis_event_get_source_type(event, &source) != GAME_CONTROLLER_SUCCESS) {
         return;
     }
 
     char* raw_id = nullptr;
-    if (api_->axis_event_get_device_id) {
-        (void)api_->axis_event_get_device_id(event, &raw_id);
+    if (api->axis_event_get_device_id) {
+        (void)api->axis_event_get_device_id(event, &raw_id);
     }
     const std::string dev_id = TakeKitString(raw_id);
 
@@ -676,19 +722,22 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
     case LEFT_THUMBSTICK: {
         double raw_x = 0.0;
         double raw_y = 0.0;
-        if (api_->axis_event_get_x) {
-            (void)api_->axis_event_get_x(event, &raw_x);
+        if (api->axis_event_get_x) {
+            (void)api->axis_event_get_x(event, &raw_x);
         }
-        if (api_->axis_event_get_y) {
-            (void)api_->axis_event_get_y(event, &raw_y);
+        if (api->axis_event_get_y) {
+            (void)api->axis_event_get_y(event, &raw_y);
         }
         // Invert Y: HID joystick up is -1.0 while Azahar AnalogDevice up is +1.0
         float x = static_cast<float>(raw_x);
         float y = static_cast<float>(-raw_y);
         ApplyRadialDeadzone(x, y, kStickDeadzone);
+        std::scoped_lock slock(state_mutex_);
+        if (backgrounded_.load(std::memory_order_acquire)) {
+            break;
+        }
         OhosInputHub::GetInstance().SetGamepadAnalog(Analog3DS::CirclePad, x, y);
         if (x != 0.0f || y != 0.0f) {
-            std::scoped_lock slock(state_mutex_);
             RecordActivityLocked(dev_id);
         }
         break;
@@ -699,26 +748,29 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
         double raw_rz = 0.0;
         bool got_z = false;
         bool got_rz = false;
-        if (api_->axis_event_get_z) {
-            got_z = (api_->axis_event_get_z(event, &raw_z) == GAME_CONTROLLER_SUCCESS);
+        if (api->axis_event_get_z) {
+            got_z = (api->axis_event_get_z(event, &raw_z) == GAME_CONTROLLER_SUCCESS);
         }
-        if (api_->axis_event_get_rz) {
-            got_rz = (api_->axis_event_get_rz(event, &raw_rz) == GAME_CONTROLLER_SUCCESS);
+        if (api->axis_event_get_rz) {
+            got_rz = (api->axis_event_get_rz(event, &raw_rz) == GAME_CONTROLLER_SUCCESS);
         }
         if (!got_z && !got_rz) {
-            if (api_->axis_event_get_x) {
-                (void)api_->axis_event_get_x(event, &raw_z);
+            if (api->axis_event_get_x) {
+                (void)api->axis_event_get_x(event, &raw_z);
             }
-            if (api_->axis_event_get_y) {
-                (void)api_->axis_event_get_y(event, &raw_rz);
+            if (api->axis_event_get_y) {
+                (void)api->axis_event_get_y(event, &raw_rz);
             }
         }
         float x = static_cast<float>(raw_z);
         float y = static_cast<float>(-raw_rz);
         ApplyRadialDeadzone(x, y, kStickDeadzone);
+        std::scoped_lock slock(state_mutex_);
+        if (backgrounded_.load(std::memory_order_acquire)) {
+            break;
+        }
         OhosInputHub::GetInstance().SetGamepadAnalog(Analog3DS::CStick, x, y);
         if (x != 0.0f || y != 0.0f) {
-            std::scoped_lock slock(state_mutex_);
             RecordActivityLocked(dev_id);
         }
         break;
@@ -727,14 +779,17 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
     case DPAD: {
         double hat_x = 0.0;
         double hat_y = 0.0;
-        if (api_->axis_event_get_hat_x) {
-            (void)api_->axis_event_get_hat_x(event, &hat_x);
+        if (api->axis_event_get_hat_x) {
+            (void)api->axis_event_get_hat_x(event, &hat_x);
         }
-        if (api_->axis_event_get_hat_y) {
-            (void)api_->axis_event_get_hat_y(event, &hat_y);
+        if (api->axis_event_get_hat_y) {
+            (void)api->axis_event_get_hat_y(event, &hat_y);
         }
 
         std::scoped_lock slock(state_mutex_);
+        if (backgrounded_.load(std::memory_order_acquire)) {
+            break;
+        }
         pressed_hat_keys_.clear();
         if (hat_x < -kDpadAxisThreshold) {
             pressed_hat_keys_.insert(GamepadKeyCode::DPAD_LEFT);
@@ -755,11 +810,14 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
 
     case LEFT_TRIGGER: {
         double brake = 0.0;
-        if (api_->axis_event_get_brake) {
-            (void)api_->axis_event_get_brake(event, &brake);
+        if (api->axis_event_get_brake) {
+            (void)api->axis_event_get_brake(event, &brake);
         }
         const bool pressed = (brake > kTriggerAxisThreshold);
         std::scoped_lock slock(state_mutex_);
+        if (backgrounded_.load(std::memory_order_acquire)) {
+            break;
+        }
         if (pressed) {
             pressed_trigger_keys_.insert(GamepadKeyCode::BUTTON_L2);
             RecordActivityLocked(dev_id);
@@ -772,11 +830,14 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
 
     case RIGHT_TRIGGER: {
         double gas = 0.0;
-        if (api_->axis_event_get_gas) {
-            (void)api_->axis_event_get_gas(event, &gas);
+        if (api->axis_event_get_gas) {
+            (void)api->axis_event_get_gas(event, &gas);
         }
         const bool pressed = (gas > kTriggerAxisThreshold);
         std::scoped_lock slock(state_mutex_);
+        if (backgrounded_.load(std::memory_order_acquire)) {
+            break;
+        }
         if (pressed) {
             pressed_trigger_keys_.insert(GamepadKeyCode::BUTTON_R2);
             RecordActivityLocked(dev_id);

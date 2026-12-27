@@ -71,8 +71,10 @@ public:
     void SetTouchNormalized(float nx, float ny, bool is_new_press) noexcept;
     void ReleaseTouch() noexcept;
     bool IsTouchActive() const noexcept;
-    std::tuple<float, float, bool> PollTouchForDevice(uint64_t& seen_press_count) const noexcept;
+    std::tuple<float, float, bool> PollTouchForDevice(uint64_t& seen_press_count,
+                                                      uint64_t& seen_reset_gen) const noexcept;
     uint64_t GetTouchPressCount() const noexcept;
+    uint64_t GetTouchResetGen() const noexcept;
 
     // ---- Combined lock-free readers (emulation thread) ----
     bool GetButtonState(Button3DS button) const noexcept;
@@ -118,6 +120,7 @@ private:
     std::atomic<float> touch_x_{0.0f};
     std::atomic<float> touch_y_{0.0f};
     std::atomic<uint64_t> touch_press_count_{0};
+    std::atomic<uint64_t> touch_reset_gen_{0};
     std::atomic<float> last_press_x_{0.0f};
     std::atomic<float> last_press_y_{0.0f};
 };

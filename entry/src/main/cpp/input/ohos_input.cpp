@@ -71,14 +71,17 @@ public:
 
 class OhosTouchDevice final : public Input::TouchDevice {
 public:
-    OhosTouchDevice() : seen_press_count_{OhosInputHub::GetInstance().GetTouchPressCount()} {}
+    OhosTouchDevice()
+        : seen_press_count_{OhosInputHub::GetInstance().GetTouchPressCount()},
+          seen_reset_gen_{OhosInputHub::GetInstance().GetTouchResetGen()} {}
 
     std::tuple<float, float, bool> GetStatus() const override {
-        return OhosInputHub::GetInstance().PollTouchForDevice(seen_press_count_);
+        return OhosInputHub::GetInstance().PollTouchForDevice(seen_press_count_, seen_reset_gen_);
     }
 
 private:
     mutable uint64_t seen_press_count_{0};
+    mutable uint64_t seen_reset_gen_{0};
 };
 
 class OhosTouchFactory final : public Input::Factory<Input::TouchDevice> {
@@ -249,10 +252,26 @@ uint64_t OhosInputHub::GetTouchPressCount() const noexcept {
     return touch_press_count_.load(std::memory_order_acquire);
 }
 
+uint64_t OhosInputHub::GetTouchResetGen() const noexcept {
+    return touch_reset_gen_.load(std::memory_order_acquire);
+}
+
 std::tuple<float, float, bool>
-OhosInputHub::PollTouchForDevice(uint64_t& seen_press_count) const noexcept {
+OhosInputHub::PollTouchForDevice(uint64_t& seen_press_count,
+                                 uint64_t& seen_reset_gen) const noexcept {
+    const uint64_t cur_gen = touch_reset_gen_.load(std::memory_order_acquire);
     const uint64_t cur_count = touch_press_count_.load(std::memory_order_acquire);
     const bool pressed = touch_pressed_.load(std::memory_order_acquire);
+    if (seen_reset_gen != cur_gen) {
+        // Discard any unconsumed pre-reset tap so pause/resume never emits a ghost touch
+        seen_reset_gen = cur_gen;
+        seen_press_count = cur_count;
+        if (!pressed) {
+            return std::make_tuple(0.0f, 0.0f, false);
+        }
+        return std::make_tuple(touch_x_.load(std::memory_order_relaxed),
+                               touch_y_.load(std::memory_order_relaxed), true);
+    }
     if (!pressed && seen_press_count != cur_count) {
         // Ensure sub-frame quick taps are still observed by the 3DS HID poller
         seen_press_count = cur_count;
@@ -316,6 +335,7 @@ void OhosInputHub::ResetAllInputs() noexcept {
     ResetVirtualInputs();
     ResetGamepadInputs();
     ReleaseTouch();
+    touch_reset_gen_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void OhosInputHub::RegisterInputFactories() {

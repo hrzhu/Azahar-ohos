@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -91,9 +92,10 @@ private:
     OhosGamepad& operator=(const OhosGamepad&) = delete;
 
     struct KitApi;
+    class CallbackGuard;
 
     void LoadDefaultMappingLocked();
-    void RefreshConnectedDevices();
+    void RefreshConnectedDevicesLocked(KitApi* api);
     void RecomputeButtonMaskLocked();
     void ClearPressedStateLocked();
     void RecordActivityLocked(const std::string& device_id);
@@ -102,10 +104,13 @@ private:
 
     std::mutex lifecycle_mutex_;
     void* lib_handle_{nullptr};
-    KitApi* api_{nullptr};
+    std::atomic<KitApi*> api_{nullptr};
     std::atomic<bool> kit_available_{false};
     std::atomic<bool> initialized_{false};
     std::atomic<bool> backgrounded_{false};
+    std::atomic<int32_t> active_callbacks_{0};
+    std::mutex drain_mutex_;
+    std::condition_variable drain_cv_;
 
     mutable std::mutex state_mutex_;
     std::map<std::string, std::string> connected_devices_; // deviceId -> display name
