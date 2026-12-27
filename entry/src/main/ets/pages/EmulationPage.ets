@@ -176,6 +176,8 @@ struct EmulationPage {
   private avoidAreaHandler: ((options: window.AvoidAreaOptions) => void) | null = null;
   private windowSizeHandler: ((size: window.Size) => void) | null = null;
   private pendingAutoLaunch: boolean = true;
+  private hasLaunchedOnce: boolean = false;
+  private isDisappeared: boolean = false;
   private isExiting: boolean = false;
   private hasPlayedMarked: boolean = false;
   private errorDialogOpen: boolean = false;
@@ -239,6 +241,7 @@ struct EmulationPage {
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
     this.stopStatsPolling();
     this.releaseBottomScreenTouch();
     try {
@@ -335,10 +338,14 @@ struct EmulationPage {
       return;
     }
     window.getLastWindow(ctx).then((win: window.Window) => {
+      if (this.isDisappeared || this.isExiting) {
+        this.restoreWindowInstance(win);
+        return;
+      }
       this.mainWindow = win;
       try {
-        win.setWindowLayoutFullScreen(true);
-        win.setWindowSystemBarEnable([]);
+        win.setWindowLayoutFullScreen(true).catch(() => {});
+        win.setWindowSystemBarEnable([]).catch(() => {});
       } catch (err) {
         hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen/SystemBar failed: %{public}s', JSON.stringify(err));
       }
@@ -368,6 +375,9 @@ struct EmulationPage {
       this.updateAvoidInsets(win);
 
       this.avoidAreaHandler = (options: window.AvoidAreaOptions) => {
+        if (this.isDisappeared || this.isExiting) {
+          return;
+        }
         if (options.type === window.AvoidAreaType.TYPE_CUTOUT ||
           options.type === window.AvoidAreaType.TYPE_SYSTEM ||
           options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
@@ -377,6 +387,9 @@ struct EmulationPage {
       win.on('avoidAreaChange', this.avoidAreaHandler);
 
       this.windowSizeHandler = (size: window.Size) => {
+        if (this.isDisappeared || this.isExiting) {
+          return;
+        }
         if (size.width > 0 && size.height > 0) {
           this.isLandscape = size.width > size.height;
           this.updateAvoidInsets(win);
@@ -386,6 +399,20 @@ struct EmulationPage {
     }).catch((err: Object) => {
       hilog.warn(DOMAIN, TAG, 'getLastWindow failed: %{public}s', JSON.stringify(err));
     });
+  }
+
+  private restoreWindowInstance(win: window.Window): void {
+    try {
+      win.setPreferredOrientation(window.Orientation.UNSPECIFIED).catch(() => {});
+    } catch {
+      // Ignore
+    }
+    try {
+      win.setWindowSystemBarEnable(['status', 'navigation']).catch(() => {});
+      win.setWindowLayoutFullScreen(false).catch(() => {});
+    } catch {
+      // Ignore
+    }
   }
 
   private restoreWindowAndOrientation(): void {
@@ -406,17 +433,7 @@ struct EmulationPage {
         }
         this.windowSizeHandler = null;
       }
-      try {
-        this.mainWindow.setPreferredOrientation(window.Orientation.UNSPECIFIED).catch(() => {});
-      } catch {
-        // Ignore
-      }
-      try {
-        this.mainWindow.setWindowSystemBarEnable(['status', 'navigation']);
-        this.mainWindow.setWindowLayoutFullScreen(false);
-      } catch {
-        // Ignore
-      }
+      this.restoreWindowInstance(this.mainWindow);
       this.mainWindow = null;
     }
   }
@@ -439,7 +456,6 @@ struct EmulationPage {
       const uiCtx = this.getUIContext();
       const cutout: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const nav: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-      const sys: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
 
       const cutoutTopPx: number = cutout.topRect.height > 0
         ? (cutout.topRect.top + cutout.topRect.height)
@@ -450,8 +466,9 @@ struct EmulationPage {
         : 0;
       const cutoutRightPx: number = cutout.rightRect.width > 0 ? cutout.rightRect.width : 0;
 
-      // In immersive mode system bar is hidden; still protect against top/side cutouts and bottom gesture pill
-      const topPx: number = Math.max(cutoutTopPx, sys.topRect.height > 0 && cutoutTopPx === 0 ? 0 : cutoutTopPx);
+      // In immersive fullscreen mode the status bar is hidden; top inset only avoids display cutouts,
+      // while bottom/side insets also protect against the navigation gesture indicator.
+      const topPx: number = cutoutTopPx;
       const bottomPx: number = Math.max(cutoutBottomPx, nav.bottomRect.height);
       const leftPx: number = Math.max(cutoutLeftPx, nav.leftRect.width);
       const rightPx: number = Math.max(cutoutRightPx, nav.rightRect.width);
@@ -731,7 +748,7 @@ struct EmulationPage {
   }
 
   private handleSurfaceReady(backendId: number, width: number, height: number): void {
-    if (this.isExiting || backendId !== this.activeBackend) {
+    if (this.isExiting || this.isDisappeared || backendId !== this.activeBackend) {
       return;
     }
     this.surfaceWidthPx = width;
@@ -739,9 +756,12 @@ struct EmulationPage {
     this.isLandscape = width > height;
     this.applyScreenLayoutToNative();
     this.refreshStats();
-    if (this.pendingAutoLaunch) {
+    // Auto-launch initially or cleanly recover if the system recreated the XComponent surface
+    // while a session was already active (CoreRunner stopped the old surface session safely).
+    if (this.pendingAutoLaunch ||
+      (this.hasLaunchedOnce && !this.isActiveSession() && !this.isLaunching)) {
       this.pendingAutoLaunch = false;
-      this.launchCurrentRom();
+      this.launchCurrentRom().catch(() => {});
     }
   }
 
@@ -767,7 +787,7 @@ struct EmulationPage {
   }
 
   private async launchCurrentRomInner(): Promise<void> {
-    if (this.isExiting) {
+    if (this.isExiting || this.isDisappeared) {
       return;
     }
     if (this.romUri.length === 0) {
@@ -784,6 +804,9 @@ struct EmulationPage {
         // Fall back to native defaults if preferences failed to load
       }
     }
+    if (this.isExiting || this.isDisappeared) {
+      return;
+    }
     const latestPrefs: ControlPreferences = this.controlStore.getSnapshot();
     if (this.activeBackend !== latestPrefs.graphicsBackend) {
       this.pendingAutoLaunch = true;
@@ -795,22 +818,34 @@ struct EmulationPage {
 
     let launchRes: LaunchResult;
     if (this.isSandbox) {
-      launchRes = azaharNapi.startEmulationPath(this.romUri);
+      launchRes = await azaharNapi.startEmulationPath(this.romUri);
     } else {
       const opened: OpenRomFdResult = await openRomReadOnlyFd(
         this.romUri,
         this.uriAuthPersisted,
         false
       );
+      if (this.isExiting || this.isDisappeared) {
+        if (opened.file !== null) {
+          try {
+            fs.closeSync(opened.file);
+          } catch {
+            // Ignore close error
+          }
+        }
+        return;
+      }
       if (!opened.ok || opened.file === null) {
         if (this.gameId.length > 0 && opened.uriPermissionExpired) {
           await this.libraryStore.markUriInvalid(this.gameId, true);
         }
-        this.showLaunchErrorDialog(opened.errorCode, opened.errorMessage);
+        if (!this.isExiting && !this.isDisappeared) {
+          this.showLaunchErrorDialog(opened.errorCode, opened.errorMessage);
+        }
         return;
       }
       try {
-        launchRes = azaharNapi.startEmulationFd(opened.fd, this.romFileName);
+        launchRes = await azaharNapi.startEmulationFd(opened.fd, this.romFileName);
       } finally {
         try {
           fs.closeSync(opened.file);
@@ -820,16 +855,26 @@ struct EmulationPage {
       }
     }
 
+    if (this.isExiting || this.isDisappeared) {
+      if (launchRes.ok) {
+        this.stopEmulationSafely();
+      }
+      return;
+    }
+
     this.applyScreenLayoutToNative();
     this.refreshStats();
     if (!launchRes.ok) {
       if (this.gameId.length > 0 && isUriAccessErrorCode(launchRes.code) && !this.isSandbox) {
         await this.libraryStore.markUriInvalid(this.gameId, true);
       }
-      this.showLaunchErrorDialog(launchRes.code, launchRes.message);
+      if (!this.isExiting && !this.isDisappeared) {
+        this.showLaunchErrorDialog(launchRes.code, launchRes.message);
+      }
       return;
     }
 
+    this.hasLaunchedOnce = true;
     if (!this.hasPlayedMarked && this.gameId.length > 0) {
       this.hasPlayedMarked = true;
       await this.libraryStore.markPlayed(this.gameId);
@@ -956,7 +1001,8 @@ struct EmulationPage {
   }
 
   private async executeRestartEmulation(): Promise<void> {
-    if (this.isLaunching || this.isExiting || this.runnerState === EmulationStateValue.STOPPING) {
+    if (this.isLaunching || this.isExiting || this.isDisappeared ||
+      this.runnerState === EmulationStateValue.STOPPING) {
       return;
     }
     this.isLaunching = true;
@@ -965,7 +1011,13 @@ struct EmulationPage {
     this.capturingForButton = -1;
     this.releaseBottomScreenTouch();
     try {
-      const res: LaunchResult = azaharNapi.restartEmulation();
+      const res: LaunchResult = await azaharNapi.restartEmulation();
+      if (this.isExiting || this.isDisappeared) {
+        if (res.ok) {
+          this.stopEmulationSafely();
+        }
+        return;
+      }
       if (res.ok) {
         this.applyScreenLayoutToNative();
         this.refreshStats();
@@ -977,13 +1029,17 @@ struct EmulationPage {
         res.code === LaunchErrorCodeValue.INVALID_FD) {
         azaharNapi.stopEmulation();
         await this.launchCurrentRomInner();
-        this.requestRootFocus();
+        if (!this.isExiting && !this.isDisappeared) {
+          this.requestRootFocus();
+        }
         return;
       }
       this.showLaunchErrorDialog(res.code, res.message);
     } finally {
       this.isLaunching = false;
-      this.refreshStats();
+      if (!this.isExiting && !this.isDisappeared) {
+        this.refreshStats();
+      }
     }
   }
 

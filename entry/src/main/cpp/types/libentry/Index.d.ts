@@ -223,11 +223,11 @@ export const onSurfaceDestroyed: (surfaceId: string) => void;
 export const setGraphicsBackend: (backend: number) => boolean;
 
 export const startEmulation: (romPath: string) => boolean;
-export const startEmulationPath: (romPath: string) => LaunchResult;
-export const startEmulationFd: (fd: number, fileName: string) => LaunchResult;
+export const startEmulationPath: (romPath: string) => Promise<LaunchResult>;
+export const startEmulationFd: (fd: number, fileName: string) => Promise<LaunchResult>;
 export const pauseEmulation: () => boolean;
 export const resumeEmulation: () => boolean;
-export const restartEmulation: () => LaunchResult;
+export const restartEmulation: () => Promise<LaunchResult>;
 export const stopEmulation: () => void;
 
 export const onAppBackground: () => void;

@@ -8,14 +8,21 @@
 #include <vector>
 
 #include "napi/native_api.h"
+#include <hilog/log.h>
 #include <rawfile/raw_file_manager.h>
 
 #include "core_host/cia_installer.h"
 #include "core_host/core_runner.h"
 #include "core_host/rom_loader_info.h"
+#include "input/ohos_gamepad.h"
 
 #include <chrono>
 #include <unistd.h>
+
+#undef LOG_DOMAIN
+#undef LOG_TAG
+#define LOG_DOMAIN 0xD001
+#define LOG_TAG "AzaharNapi"
 
 namespace {
 
@@ -313,7 +320,148 @@ napi_value StartEmulation(napi_env env, napi_callback_info info) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().Start(rom_path));
 }
 
-// startEmulationPath(romPath: string): LaunchResult
+// ============================================================================
+// Async Emulation Start / Restart (Promise<LaunchResult> via napi_create_async_work)
+// ============================================================================
+
+enum class EmulationLaunchOp : int32_t {
+    StartPath = 0,
+    StartFd = 1,
+    Restart = 2,
+};
+
+struct EmulationLaunchAsyncWorkData {
+    napi_async_work work{nullptr};
+    napi_deferred deferred{nullptr};
+    EmulationLaunchOp op{EmulationLaunchOp::StartPath};
+    std::string rom_path;
+    std::string file_name;
+    int dup_fd{-1};
+    AzaharOhos::LaunchResult result{};
+};
+
+void EmulationLaunchAsyncExecute(napi_env /*env*/, void* raw_data) {
+    auto* data = static_cast<EmulationLaunchAsyncWorkData*>(raw_data);
+    if (!data) {
+        return;
+    }
+    switch (data->op) {
+    case EmulationLaunchOp::StartPath:
+        data->result = AzaharOhos::CoreRunner::GetInstance().StartWithPath(data->rom_path);
+        break;
+    case EmulationLaunchOp::StartFd:
+        data->result =
+            AzaharOhos::CoreRunner::GetInstance().StartWithFd(data->dup_fd, data->file_name);
+        if (data->dup_fd >= 0) {
+            ::close(data->dup_fd);
+            data->dup_fd = -1;
+        }
+        break;
+    case EmulationLaunchOp::Restart:
+        data->result = AzaharOhos::CoreRunner::GetInstance().Restart();
+        break;
+    }
+}
+
+void EmulationLaunchAsyncComplete(napi_env env, napi_status status, void* raw_data) {
+    std::unique_ptr<EmulationLaunchAsyncWorkData> data(
+        static_cast<EmulationLaunchAsyncWorkData*>(raw_data));
+    if (!data) {
+        return;
+    }
+    if (data->dup_fd >= 0) {
+        ::close(data->dup_fd);
+        data->dup_fd = -1;
+    }
+    if (data->work != nullptr) {
+        napi_delete_async_work(env, data->work);
+        data->work = nullptr;
+    }
+    if (data->deferred == nullptr) {
+        return;
+    }
+    if (status == napi_cancelled) {
+        AzaharOhos::LaunchResult cancelled{
+            false, AzaharOhos::LaunchErrorCode::InternalError, "启动任务已取消"};
+        napi_value js_cancelled = MakeLaunchResult(env, cancelled);
+        if (js_cancelled != nullptr) {
+            napi_resolve_deferred(env, data->deferred, js_cancelled);
+        } else {
+            napi_reject_deferred(env, data->deferred, MakeString(env, "Launch cancelled"));
+        }
+        return;
+    }
+    napi_value js_result = MakeLaunchResult(env, data->result);
+    if (js_result != nullptr) {
+        napi_resolve_deferred(env, data->deferred, js_result);
+    } else {
+        napi_reject_deferred(env, data->deferred,
+                             MakeString(env, "Failed to create LaunchResult object"));
+    }
+}
+
+napi_value QueueEmulationLaunchAsyncWork(napi_env env, EmulationLaunchOp op,
+                                         const std::string& rom_path,
+                                         const std::string& file_name, int dup_fd) {
+    napi_value promise = nullptr;
+    napi_deferred deferred = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok || promise == nullptr ||
+        deferred == nullptr) {
+        if (dup_fd >= 0) {
+            ::close(dup_fd);
+        }
+        napi_throw_error(env, nullptr, "Failed to create emulation launch promise");
+        return nullptr;
+    }
+
+    auto data = std::make_unique<EmulationLaunchAsyncWorkData>();
+    data->deferred = deferred;
+    data->op = op;
+    data->rom_path = rom_path;
+    data->file_name = file_name;
+    data->dup_fd = dup_fd;
+
+    const char* label = "AzaharStartPath";
+    if (op == EmulationLaunchOp::StartFd) {
+        label = "AzaharStartFd";
+    } else if (op == EmulationLaunchOp::Restart) {
+        label = "AzaharRestart";
+    }
+
+    auto fail_immediate = [&](AzaharOhos::LaunchErrorCode code, const char* msg) {
+        if (data->dup_fd >= 0) {
+            ::close(data->dup_fd);
+            data->dup_fd = -1;
+        }
+        AzaharOhos::LaunchResult err{false, code, msg};
+        napi_value js_err = MakeLaunchResult(env, err);
+        if (js_err != nullptr) {
+            napi_resolve_deferred(env, deferred, js_err);
+        } else {
+            napi_reject_deferred(env, deferred, MakeString(env, msg));
+        }
+        return promise;
+    };
+
+    napi_value resource_name = nullptr;
+    if (napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &resource_name) != napi_ok ||
+        napi_create_async_work(env, nullptr, resource_name, EmulationLaunchAsyncExecute,
+                               EmulationLaunchAsyncComplete, data.get(), &data->work) != napi_ok) {
+        return fail_immediate(AzaharOhos::LaunchErrorCode::InternalError, "创建启动异步任务失败");
+    }
+
+    if (napi_queue_async_work(env, data->work) != napi_ok) {
+        napi_delete_async_work(env, data->work);
+        data->work = nullptr;
+        return fail_immediate(AzaharOhos::LaunchErrorCode::InternalError, "提交启动异步任务失败");
+    }
+
+    // Ownership transferred to NAPI async work lifecycle (freed in EmulationLaunchAsyncComplete).
+    (void)data.release();
+    return promise;
+}
+
+// startEmulationPath(romPath: string): Promise<LaunchResult>
 napi_value StartEmulationPath(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -326,10 +474,10 @@ napi_value StartEmulationPath(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, nullptr, "romPath must be a string");
         return nullptr;
     }
-    return MakeLaunchResult(env, AzaharOhos::CoreRunner::GetInstance().StartWithPath(rom_path));
+    return QueueEmulationLaunchAsyncWork(env, EmulationLaunchOp::StartPath, rom_path, "", -1);
 }
 
-// startEmulationFd(fd: number, fileName: string): LaunchResult
+// startEmulationFd(fd: number, fileName: string): Promise<LaunchResult>
 napi_value StartEmulationFd(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value argv[2] = {nullptr, nullptr};
@@ -344,8 +492,13 @@ napi_value StartEmulationFd(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, nullptr, "startEmulationFd expects (number, string)");
         return nullptr;
     }
-    return MakeLaunchResult(env,
-                            AzaharOhos::CoreRunner::GetInstance().StartWithFd(fd, file_name));
+
+    // Dup synchronously on the JS thread before queuing async work so caller can safely close fd
+    int dup_fd = -1;
+    if (fd >= 0) {
+        dup_fd = ::dup(fd);
+    }
+    return QueueEmulationLaunchAsyncWork(env, EmulationLaunchOp::StartFd, "", file_name, dup_fd);
 }
 
 // pauseEmulation(): boolean
@@ -358,9 +511,9 @@ napi_value ResumeEmulation(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().Resume());
 }
 
-// restartEmulation(): LaunchResult
+// restartEmulation(): Promise<LaunchResult>
 napi_value RestartEmulation(napi_env env, napi_callback_info /*info*/) {
-    return MakeLaunchResult(env, AzaharOhos::CoreRunner::GetInstance().Restart());
+    return QueueEmulationLaunchAsyncWork(env, EmulationLaunchOp::Restart, "", "", -1);
 }
 
 // stopEmulation(): void
@@ -1160,7 +1313,16 @@ void CiaProgressCallJs(napi_env env, napi_value js_cb, void* /*context*/, void* 
     napi_value args[3] = {MakeDouble(env, payload->done), MakeDouble(env, payload->total),
                           MakeInt32(env, static_cast<int32_t>(payload->sub_index))};
     napi_value undefined = MakeUndefined(env);
-    napi_call_function(env, undefined, js_cb, 3, args, nullptr);
+    const napi_status call_status = napi_call_function(env, undefined, js_cb, 3, args, nullptr);
+    bool pending = false;
+    if (call_status != napi_ok ||
+        (napi_is_exception_pending(env, &pending) == napi_ok && pending)) {
+        napi_value ex = nullptr;
+        (void)napi_get_and_clear_last_exception(env, &ex);
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "Cleared JS exception in installCia onProgress callback (status=%{public}d)",
+                     static_cast<int>(call_status));
+    }
 }
 
 void CiaInstallExecute(napi_env /*env*/, void* raw_data) {
@@ -1245,6 +1407,11 @@ void CiaInstallComplete(napi_env env, napi_status status, void* raw_data) {
         data->result = {};
         data->result.code = AzaharOhos::CiaInstallCode::ErrorAborted;
         data->result.message = "安装任务已取消";
+    }
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        napi_value ex = nullptr;
+        (void)napi_get_and_clear_last_exception(env, &ex);
     }
     napi_value js_result = MakeCiaInstallResult(env, data->result);
     if (js_result != nullptr) {
@@ -1378,6 +1545,11 @@ napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     return obj;
 }
 
+void EnvCleanupHook(void* /*arg*/) {
+    AzaharOhos::CoreRunner::GetInstance().Stop();
+    AzaharOhos::OhosGamepad::GetInstance().Shutdown();
+}
+
 } // namespace
 
 EXTERN_C_START
@@ -1490,6 +1662,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     if (napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc) != napi_ok) {
         return nullptr;
     }
+    (void)napi_add_env_cleanup_hook(env, EnvCleanupHook, nullptr);
     return exports;
 }
 EXTERN_C_END

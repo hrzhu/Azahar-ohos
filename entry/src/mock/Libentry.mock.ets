@@ -42,11 +42,11 @@ const NativeMock: Record<string, Object> = {
   'startEmulation': (): boolean => {
     return true;
   },
-  'startEmulationPath': (): LaunchResult => {
+  'startEmulationPath': async (): Promise<LaunchResult> => {
     const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
     return res;
   },
-  'startEmulationFd': (): LaunchResult => {
+  'startEmulationFd': async (): Promise<LaunchResult> => {
     const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
     return res;
   },
@@ -56,7 +56,7 @@ const NativeMock: Record<string, Object> = {
   'resumeEmulation': (): boolean => {
     return true;
   },
-  'restartEmulation': (): LaunchResult => {
+  'restartEmulation': async (): Promise<LaunchResult> => {
     const res: LaunchResult = { ok: true, code: 0, message: 'OK' };
     return res;
   },
