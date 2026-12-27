@@ -33,9 +33,6 @@ const char* LatencyModeName(OH_AudioStream_LatencyMode mode) {
 } // namespace
 
 OHAudioSink::OHAudioSink(std::string_view /*target_device_name*/) {
-    user_muted_.store(g_global_muted.load(std::memory_order_acquire), std::memory_order_release);
-    app_paused_.store(g_global_paused.load(std::memory_order_acquire), std::memory_order_release);
-
     // Prefer low-latency FAST path at 48 kHz (standard mobile fast-mixer rate), then fallback
     // gracefully across sample rates and NORMAL latency mode so unsupported devices never crash.
     constexpr std::array<int32_t, 3> kCandidateRates = {48000, 44100, 32000};
@@ -57,22 +54,29 @@ OHAudioSink::OHAudioSink(std::string_view /*target_device_name*/) {
         }
     }
 
+    if (created && renderer_) {
+        control_thread_ = std::thread(&OHAudioSink::ControlThreadMain, this);
+    }
+
+    // Publish sink and synchronize initial mute/pause state atomically under g_active_sink_mutex
+    // -> control_mutex_ lock order so concurrent SetGlobalMuted/SetGlobalPaused never get lost.
     {
         std::scoped_lock reg_lock(g_active_sink_mutex);
         g_active_sink = this;
-    }
+        const bool initial_muted = g_global_muted.load(std::memory_order_acquire);
+        const bool initial_paused = g_global_paused.load(std::memory_order_acquire);
+        user_muted_.store(initial_muted, std::memory_order_release);
+        app_paused_.store(initial_paused, std::memory_order_release);
 
-    if (!created || !renderer_) {
-        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
-                     "Failed to create OHAudioRenderer; running with silent fallback");
-        return;
-    }
+        if (!created || !renderer_) {
+            OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                         "Failed to create OHAudioRenderer; running with silent fallback");
+            return;
+        }
 
-    {
         std::scoped_lock lock(control_mutex_);
-        const float initial_vol = user_muted_.load(std::memory_order_acquire) ? 0.0f : 1.0f;
-        (void)OH_AudioRenderer_SetVolume(renderer_, initial_vol);
-        if (!app_paused_.load(std::memory_order_acquire)) {
+        (void)OH_AudioRenderer_SetVolume(renderer_, initial_muted ? 0.0f : 1.0f);
+        if (!initial_paused) {
             StartStreamLocked();
         }
     }
@@ -86,6 +90,15 @@ OHAudioSink::~OHAudioSink() {
         if (g_active_sink == this) {
             g_active_sink = nullptr;
         }
+    }
+
+    {
+        std::scoped_lock cmd_lock(cmd_mutex_);
+        cmd_stop_ = true;
+    }
+    cmd_cv_.notify_all();
+    if (control_thread_.joinable()) {
+        control_thread_.join();
     }
 
     {
@@ -212,6 +225,11 @@ void OHAudioSink::StartStreamLocked() {
     if (!renderer_ || stopping_.load(std::memory_order_acquire)) {
         return;
     }
+    if (app_paused_.load(std::memory_order_acquire) ||
+        interrupted_paused_.load(std::memory_order_acquire) ||
+        focus_lost_.load(std::memory_order_acquire)) {
+        return;
+    }
     OH_AudioStream_State state = AUDIOSTREAM_STATE_INVALID;
     if (OH_AudioRenderer_GetCurrentState(renderer_, &state) != AUDIOSTREAM_SUCCESS) {
         return;
@@ -230,8 +248,6 @@ void OHAudioSink::StartStreamLocked() {
             OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
                          "OH_AudioRenderer_Start failed (state=%{public}d, err=%{public}d)",
                          static_cast<int>(state), static_cast<int>(res));
-        } else {
-            interrupted_paused_.store(false, std::memory_order_release);
         }
     }
 }
@@ -251,6 +267,97 @@ void OHAudioSink::PauseStreamLocked() {
     ResetResamplerForFadeIn();
 }
 
+void OHAudioSink::StopStreamLocked() {
+    if (!renderer_ || stopping_.load(std::memory_order_acquire)) {
+        return;
+    }
+    OH_AudioStream_State state = AUDIOSTREAM_STATE_INVALID;
+    if (OH_AudioRenderer_GetCurrentState(renderer_, &state) != AUDIOSTREAM_SUCCESS) {
+        return;
+    }
+    if (state == AUDIOSTREAM_STATE_RUNNING || state == AUDIOSTREAM_STATE_PAUSED) {
+        (void)OH_AudioRenderer_Stop(renderer_);
+    }
+    ResetResamplerForFadeIn();
+}
+
+void OHAudioSink::EnqueueInterruptCmd(InterruptCmd cmd) noexcept {
+    {
+        std::scoped_lock lock(cmd_mutex_);
+        if (cmd_stop_) {
+            return;
+        }
+        pending_interrupt_cmd_ = cmd;
+    }
+    cmd_cv_.notify_one();
+}
+
+void OHAudioSink::EnqueueDeviceUnavailableCheck() noexcept {
+    {
+        std::scoped_lock lock(cmd_mutex_);
+        if (cmd_stop_) {
+            return;
+        }
+        pending_device_check_ = true;
+    }
+    cmd_cv_.notify_one();
+}
+
+void OHAudioSink::ControlThreadMain() {
+    while (true) {
+        InterruptCmd cmd = InterruptCmd::None;
+        bool check_device = false;
+        {
+            std::unique_lock<std::mutex> lock(cmd_mutex_);
+            cmd_cv_.wait(lock, [this] {
+                return cmd_stop_ || pending_interrupt_cmd_ != InterruptCmd::None ||
+                       pending_device_check_;
+            });
+            if (cmd_stop_ || stopping_.load(std::memory_order_acquire)) {
+                break;
+            }
+            cmd = pending_interrupt_cmd_;
+            pending_interrupt_cmd_ = InterruptCmd::None;
+            check_device = pending_device_check_;
+            pending_device_check_ = false;
+        }
+
+        std::scoped_lock lock(control_mutex_);
+        if (!renderer_ || stopping_.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        switch (cmd) {
+        case InterruptCmd::Pause:
+            if (interrupted_paused_.load(std::memory_order_acquire)) {
+                PauseStreamLocked();
+            }
+            break;
+        case InterruptCmd::Stop:
+            if (focus_lost_.load(std::memory_order_acquire)) {
+                StopStreamLocked();
+            }
+            break;
+        case InterruptCmd::Resume:
+            StartStreamLocked();
+            break;
+        case InterruptCmd::None:
+        default:
+            break;
+        }
+
+        if (check_device && !app_paused_.load(std::memory_order_acquire) &&
+            !interrupted_paused_.load(std::memory_order_acquire) &&
+            !focus_lost_.load(std::memory_order_acquire)) {
+            OH_AudioStream_State state = AUDIOSTREAM_STATE_INVALID;
+            if (OH_AudioRenderer_GetCurrentState(renderer_, &state) == AUDIOSTREAM_SUCCESS &&
+                state == AUDIOSTREAM_STATE_PAUSED) {
+                StartStreamLocked();
+            }
+        }
+    }
+}
+
 void OHAudioSink::PauseStream() {
     app_paused_.store(true, std::memory_order_release);
     std::scoped_lock lock(control_mutex_);
@@ -259,6 +366,9 @@ void OHAudioSink::PauseStream() {
 
 void OHAudioSink::ResumeStream() {
     app_paused_.store(false, std::memory_order_release);
+    // Explicit app foreground / user resume may re-acquire focus after a permanent HINT_STOP,
+    // while still respecting an ongoing transient HINT_PAUSE until HINT_RESUME arrives.
+    focus_lost_.store(false, std::memory_order_release);
     std::scoped_lock lock(control_mutex_);
     StartStreamLocked();
 }
@@ -315,9 +425,10 @@ OH_AudioData_Callback_Result OHAudioSink::HandleWriteData(void* audio_data,
         fade_in_pos_ = 0;
     }
 
-    // Never block or drain FIFO when paused, interrupted, or tearing down
+    // Never block or drain FIFO when paused, interrupted, focus-lost, or tearing down
     if (stopping_.load(std::memory_order_acquire) || app_paused_.load(std::memory_order_acquire) ||
-        interrupted_paused_.load(std::memory_order_acquire)) {
+        interrupted_paused_.load(std::memory_order_acquire) ||
+        focus_lost_.load(std::memory_order_acquire)) {
         std::memset(audio_data, 0, static_cast<std::size_t>(audio_data_size));
         return AUDIO_DATA_CALLBACK_RESULT_VALID;
     }
@@ -343,10 +454,17 @@ OH_AudioData_Callback_Result OHAudioSink::HandleWriteData(void* audio_data,
     auto* out_samples = static_cast<s16*>(audio_data);
     int32_t frames_remaining = total_out_frames;
 
+    const uint64_t safe_step = std::max<uint64_t>(1ULL, step_q32_);
+    const uint64_t max_phase_budget = static_cast<uint64_t>(kResampleScratchFrames) << 32;
+
     while (frames_remaining > 0) {
-        const int32_t chunk_out = std::min(frames_remaining, kMaxChunkOutFrames);
+        const uint64_t remaining_budget =
+            (phase_q32_ < max_phase_budget) ? (max_phase_budget - phase_q32_) : 0ULL;
+        const int32_t max_out_for_scratch = static_cast<int32_t>(std::clamp<uint64_t>(
+            remaining_budget / safe_step, 1ULL, static_cast<uint64_t>(kMaxChunkOutFrames)));
+        const int32_t chunk_out = std::min(frames_remaining, max_out_for_scratch);
         const uint64_t end_phase =
-            phase_q32_ + static_cast<uint64_t>(chunk_out) * step_q32_;
+            phase_q32_ + static_cast<uint64_t>(chunk_out) * safe_step;
         const std::size_t in_needed =
             std::min<std::size_t>(static_cast<std::size_t>(end_phase >> 32), kResampleScratchFrames);
 
@@ -414,27 +532,29 @@ void OHAudioSink::HandleInterrupt(OH_AudioInterrupt_ForceType force_type,
                  static_cast<int>(force_type), static_cast<int>(hint));
 
     switch (hint) {
-    case AUDIOSTREAM_INTERRUPT_HINT_PAUSE:
-    case AUDIOSTREAM_INTERRUPT_HINT_STOP: {
+    case AUDIOSTREAM_INTERRUPT_HINT_PAUSE: {
         interrupted_paused_.store(true, std::memory_order_release);
         ResetResamplerForFadeIn();
         if (force_type == AUDIOSTREAM_INTERRUPT_SHARE) {
-            std::unique_lock<std::mutex> lock(control_mutex_, std::try_to_lock);
-            if (lock.owns_lock() && renderer_) {
-                (void)OH_AudioRenderer_Pause(renderer_);
-                (void)OH_AudioRenderer_Flush(renderer_);
-            }
+            EnqueueInterruptCmd(InterruptCmd::Pause);
+        }
+        break;
+    }
+    case AUDIOSTREAM_INTERRUPT_HINT_STOP: {
+        focus_lost_.store(true, std::memory_order_release);
+        interrupted_paused_.store(false, std::memory_order_release);
+        ResetResamplerForFadeIn();
+        if (force_type == AUDIOSTREAM_INTERRUPT_SHARE) {
+            EnqueueInterruptCmd(InterruptCmd::Stop);
         }
         break;
     }
     case AUDIOSTREAM_INTERRUPT_HINT_RESUME: {
         interrupted_paused_.store(false, std::memory_order_release);
+        focus_lost_.store(false, std::memory_order_release);
         ResetResamplerForFadeIn();
         if (!app_paused_.load(std::memory_order_acquire)) {
-            std::unique_lock<std::mutex> lock(control_mutex_, std::try_to_lock);
-            if (lock.owns_lock()) {
-                StartStreamLocked();
-            }
+            EnqueueInterruptCmd(InterruptCmd::Resume);
         }
         break;
     }
@@ -471,16 +591,7 @@ void OHAudioSink::HandleOutputDeviceChange(OH_AudioStream_DeviceChangeReason rea
     ResetResamplerForFadeIn();
 
     if (reason == REASON_OLD_DEVICE_UNAVAILABLE) {
-        std::unique_lock<std::mutex> lock(control_mutex_, std::try_to_lock);
-        if (lock.owns_lock() && renderer_ && !app_paused_.load(std::memory_order_acquire) &&
-            !interrupted_paused_.load(std::memory_order_acquire)) {
-            // Ensure stream stays running smoothly after route fallback to speaker
-            OH_AudioStream_State state = AUDIOSTREAM_STATE_INVALID;
-            if (OH_AudioRenderer_GetCurrentState(renderer_, &state) == AUDIOSTREAM_SUCCESS &&
-                state == AUDIOSTREAM_STATE_PAUSED) {
-                StartStreamLocked();
-            }
-        }
+        EnqueueDeviceUnavailableCheck();
     }
 }
 

@@ -5,12 +5,14 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <ohaudio/native_audiorenderer.h>
@@ -69,7 +71,19 @@ private:
     bool TryCreateRenderer(OH_AudioStream_LatencyMode requested_latency, int32_t requested_rate);
     void StartStreamLocked();
     void PauseStreamLocked();
+    void StopStreamLocked();
     void ResetResamplerForFadeIn() noexcept;
+    void ControlThreadMain();
+
+    enum class InterruptCmd : uint8_t {
+        None = 0,
+        Pause = 1,
+        Stop = 2,
+        Resume = 3,
+    };
+
+    void EnqueueInterruptCmd(InterruptCmd cmd) noexcept;
+    void EnqueueDeviceUnavailableCheck() noexcept;
 
     OH_AudioData_Callback_Result HandleWriteData(void* audio_data, int32_t audio_data_size) noexcept;
     void HandleInterrupt(OH_AudioInterrupt_ForceType force_type,
@@ -101,10 +115,20 @@ private:
     std::atomic<bool> stopping_{false};
     std::atomic<bool> app_paused_{false};
     std::atomic<bool> interrupted_paused_{false};
+    std::atomic<bool> focus_lost_{false};
     std::atomic<bool> user_muted_{false};
     std::atomic<bool> system_muted_{false};
     std::atomic<bool> ducked_{false};
     std::atomic<bool> reset_resampler_requested_{true};
+
+    // Dedicated control worker so interrupt/device callbacks never drop events on try_to_lock
+    // and never risk AB-BA deadlocks by calling OH_AudioRenderer_* inside system callbacks.
+    std::mutex cmd_mutex_;
+    std::condition_variable cmd_cv_;
+    InterruptCmd pending_interrupt_cmd_{InterruptCmd::None};
+    bool pending_device_check_{false};
+    bool cmd_stop_{false};
+    std::thread control_thread_;
 
     // Owned exclusively by the real-time OnWriteData callback thread
     uint64_t step_q32_{1ULL << 32};
