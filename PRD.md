@@ -38,6 +38,7 @@
 | 2026-12-27 | v1.0.14 | 虚拟手柄视觉回退：按真机手感偏好，将虚拟手柄浮层恢复为原有的半透明深色玻璃圆键/十字键与彩色 ABXY 描边风格，保留其余 Material 3 页面与左侧抽屉菜单 | `docs(prd): 虚拟手柄恢复半透明深色玻璃风格（v1.0.14）` |
 | 2026-12-27 | v1.0.15 | 新增 `.cia` / `.zcia` / `.bcia` 安装包导入、安装与卸载功能：复用现有「+」入口与「选项 → 添加应用」（同步补充 `.cia` 文案），多选按后缀自动分流；扩展 `third_party/azahar` 的 `fd://` 白名单并接入 `Service::AM::InstallCIA` / `CheckCIAToInstall` / `UninstallProgram` 及异步 N-API 进度回调；新增 `CiaInstallSheet` 四阶段弹窗（加密与格式校验、1.1× 空间预检、亮屏真实进度、结果明细），支持游戏本体/试玩入库及更新补丁/DLC 安装生效；启动已安装 CIA 时按需校验沙箱内容（不做启动期扫描）；移除已安装 CIA 时询问「卸载并释放空间（保留存档）」或「仅移除记录」 | `docs(prd): 新增 CIA 安装包导入、安装与卸载功能规范（v1.0.15）` |
 | 2026-12-27 | v1.0.16 | 对齐 PRD 内部措辞与实装状态：修正 §8/§10 中与 `v1.0.12` / FR-06 冲突的「禁止拉起浏览器」旧表述（改为用户主动点击「查看代码」时通过系统 `openLink` 交由系统浏览器打开，断网/失败自动降级复制链接，应用自身零 `INTERNET` 权限）；修正 §9 Phase 3 过时的 3~5 槽位表述以对齐 FR-05 的 2 槽位即时存档；同步记录启动/重启 N-API 接口异步化（`Promise<LaunchResult>`） | `docs(prd): 对齐 PRD 关于页外链与 2 槽位即时存档表述（v1.0.16）` |
+| 2026-12-27 | v1.0.17 | 用户数据目录迁移至公共存储：在严格保持零新增权限（仍仅声明 `FILE_ACCESS_PERSIST` 与 `VIBRATE` 两项静默普通权限）的前提下，通过 `DocumentViewPicker` 的 `DocumentPickerMode.DOWNLOAD` 一键免选路径挂载公共目录（系统「文件管理」显示为 `我的手机/Download/素荣`，底层映射 `/storage/Users/currentUser/Download/com.hachi.surong/`），统一存放 `sdmc/`、`nand/`、`states/`、`log/`（日志文件去品牌化为 `surong_log.txt`）、`shaders/`、`config/`、`sysdata/`、`cheats/`、`load/`、`dump/`；内置 C++ POSIX 探针（`probeDirectoryWritable`）与沙箱降级兜底、运行期安全目录切换（`switchUserDirectory`）与日志后端重开能力；设置页数据管理同步展示当前存储目录与 `log/` 概览 | `docs(prd): 将应用用户数据目录迁移至公共存储 Download/素荣（v1.0.17）` |
 
 ---
 
@@ -61,7 +62,7 @@
    - 音频放弃 Cubeb/OpenAL/Oboe，直接使用鸿蒙 NDK **OHAudio** 实现轻量级低延迟 PCM 输出。
    - 物理手柄通过运行时 `dlopen`/`dlsym` 动态加载 **Game Controller Kit C API**（`libohgame_controller.z.so`，实查符号为 `@since 21`），仅解析 `@since 21` 接口；API 20 机型优雅降级不崩溃，`libentry.so` 保持 100% API 20 动态依赖兼容。
 5. **独立品牌与非官方移植标识边界（`v1.0.10` 新增）**
-   - 本项目属于基于上游 Azahar 开源代码的**非官方 HarmonyOS NEXT 移植版本**，为避免商标与品牌混淆，应用展示名（`素荣`）、包名（`com.hachi.surong`）、面向用户的 UI 文案、存档导出文件名（`surong_saves_*.zip`）及沙箱数据路径（`/files/surong/`、`surong_game_library`、`surong_control_preferences`）均不包含 `Azahar` 名称。
+   - 本项目属于基于上游 Azahar 开源代码的**非官方 HarmonyOS NEXT 移植版本**，为避免商标与品牌混淆，应用展示名（`素荣`）、包名（`com.hachi.surong`）、面向用户的 UI 文案、存档导出文件名（`surong_saves_*.zip`）、日志文件名（`surong_log.txt`）、公共数据目录（`我的手机/Download/素荣`，底层 `Download/com.hachi.surong/`，沙箱降级目录 `/files/surong/`）及 Preferences 名称（`surong_*`）均不包含 `Azahar` 名称。
    - 同时严格履行 GPLv3+ 协议义务：在「关于」页清晰说明本项目为非官方衍生移植、与上游 Azahar 官方团队无隶属关系，并完整保留上游版本基准（Tag `2127.1.1`）、开源许可声明与仓库致谢；内部代码标识符（如 C++ `namespace AzaharOhos`、颜色 token `azahar_*`）及 `third_party/azahar` 子模块路径保持稳定，降低不必要的代码改动与回归风险。
 
 ---
@@ -207,7 +208,7 @@ azahar-ohos/
      - **分类入库与启动按需校验**：游戏本体（`00040000`）与试玩（`00040002`）安装后自动解析 `.app` 路径与元数据并加入应用列表（`GameEntry.installedTitleId`，同 Title ID 重装自动覆盖更新）；更新补丁（`0004000E`）与 DLC（`0004008C`）安装后在结果页提示启动对应游戏本体时自动生效。不做应用启动期扫描，仅在点击启动已安装 CIA 时按需校验沙箱 `.app` 是否存在（内容文件名变化自动重定位，缺失则弹窗提示重装或移除记录）。
 2. **元数据解析与展示**：从 ROM 头部或已安装 `.app` 提取应用图标（如有；缺失时使用 `no_icon.png` 占位图）、游戏名称、发行商与区域（`regions`，并对存量已索引记录支持后台自动回填）；主列表采用 Android 风格 `1vp` 描边卡片展示跑马灯单行标题、发行商与区域，长按呼出 Material 3 游戏详情底栏查看 Title ID、文件名、体积（已安装 CIA 标注 `CIA（已安装）` 并隐藏「重新定位」按钮）与执行游玩/重新定位/移除或卸载等操作；若原文件授权失效或已安装内容缺失则给予清晰状态提示。
 3. **三栏导航与列表管理**：采用三栏底部导航（`应用` / `搜索` / `选项`，仅选中项显示胶囊背景与标签）：`应用` 页支持下拉刷新、点击直启及右下角默认开启的 `+` 悬浮导入按钮（FAB，空列表时居中提供一键导入引导）；`搜索` 页提供胶囊搜索框与最近游玩/最近添加/名称排序筛选；`选项` 页顶部展示「素荣」独立图标并提供设置、添加应用（支持直读 ROM 与安装 `.cia`）与关于页入口（主题配色与存档数据管理统一收口于设置页）。移除普通 ROM 记录**仅删除列表引用，不删除用户磁盘原文件**；移除已安装 CIA 时弹出三选项对话框，询问用户选择**「卸载并释放空间」**（调用 `UninstallProgram` 清理应用及其关联更新/DLC 的 `content/` 目录，**保留 `data/` 游戏存档**）或**「仅移除记录」**（保留已安装内容与存档）。
-4. **存档管理**：支持查看与通过系统选择器导出应用沙箱内的游戏存档目录（`sdmc/`、`nand/`）。
+4. **用户数据与存档管理（`v1.0.17` 升级）**：不新增任何敏感/受限权限，优先通过 `DocumentViewPicker.save({ pickerMode: DocumentPickerMode.DOWNLOAD })` 一键免选路径将模拟器用户数据目录（`sdmc/`、`nand/`、`states/`、`log/surong_log.txt`、`shaders/`、`config/`、`sysdata/`、`cheats/`、`load/`、`dump/`）挂载至公共存储 **`我的手机/Download/素荣`**（底层 `Download/com.hachi.surong/`），卸载重装保留用户存档与日志并支持在系统「文件管理」直接导出/管理；配合 `FILE_ACCESS_PERSIST` 持久化与 C++ 原生 POSIX 探针校验，冷启动优先免交互直连，若授权不可用或设备受限则自动安全降级至应用沙箱 `/files/surong/`；应用图标缓存（`cacheDir/rom_icons/`）与 ArkData Preferences 仍留在沙箱。设置页同步保留 `.zip` 一键打包导出备份能力。
 5. **空状态引导**：参考 HarmonyOS-Design 空状态规范，仅提示用户点击导入本地合法备份文件，**严禁内置任何第三方 ROM 下载站链接或获取指引**。
 
 ### FR-02 模拟运行与图形渲染
@@ -249,7 +250,7 @@ azahar-ohos/
 - **音频**：启用音频（总开关，与游戏内静音状态双向同步）。
 - **操控与显示**：默认屏幕布局偏好（自动 / 竖屏上下 / 横屏并排 / 横屏单屏聚焦）、虚拟按键不透明度（25% ~ 90%）、触感反馈、连接手柄自动隐藏虚拟按键。
 - **外观主题（`ThemeStore`）**：支持复用上游 `citra_colors.xml` 的 Material 3 多套主题色（默认经典蓝，可选绿、青、红、橙、紫、粉、灰）并自适应系统浅/深色模式。
-- **数据管理**：存档目录概览（查看沙箱 `/files/surong/` 下 `sdmc/`、`nand/`、`states/` 路径与文件/体积统计）与 `.zip` 打包导出备份（默认命名 `surong_saves_YYYYMMDD_HHMMSS.zip`，经系统 `DocumentViewPicker.save()` 导出至用户自选公共目录，无需新增权限）、清空本地游戏库索引（二次确认，同步释放持久化 URI 授权并清理图标缓存，不删用户原文件）。
+- **数据管理**：展示当前生效的数据存储目录（默认公共存储 **`我的手机/Download/素荣`**，降级至沙箱时支持一键重试启用公共目录）、目录概览（`sdmc/`、`nand/`、`states/` 与 `log/` 路径及文件/体积统计）、`.zip` 打包导出备份（默认命名 `surong_saves_YYYYMMDD_HHMMSS.zip`，经系统 `DocumentViewPicker.save()` 导出至用户自选公共目录，无需新增权限）、清空本地游戏库索引（二次确认，同步释放持久化 URI 授权并清理图标缓存，不删用户原文件）。
 - **关于与合规（`AboutPage`）**：采用居中图标 + 分割线条目排版；动态读取应用版本号、纯离线单机合规说明（无网络权限，不收集/存储/上传个人信息；隐私政策统一使用华为 AGC 上架流程提供的标准托管隐私声明，应用内不重复做首次启动弹窗）、非官方移植声明（明确标注「素荣（`com.hachi.surong`）」与上游 Azahar 官方团队无隶属关系）、开源许可声明（明确基于 Azahar `2127.1.1` 与 GPLv3+ 协议）、核心开源依赖致谢，并提供「查看代码」按钮通过系统 `openLink` 交由系统浏览器访问衍生项目源码仓库（`https://github.com/hrzhu/Azahar-ohos`，应用自身不申请网络权限）。
 
 > **隐私合规边界说明（v1.0.9 修订）**：已移除原 `FR-07`（应用内首次启动离线隐私弹窗）及 `rawfile/privacy.html`、`PrivacyDialog` 规划。应用隐私政策由华为 AppGallery Connect 商店标准托管服务统一提供与呈现，应用内仅在「关于」页保留离线单机合规声明。
@@ -344,7 +345,7 @@ azahar-ohos/
 
 - [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `debug` 为 `false`、`minAPIVersion` 为 API 20（`60000020`），`requestPermissions` **有且仅有 2 项**静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST` 与 `ohos.permission.VIBRATE`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限。
 - [ ] **离线冷启动与隐私合规**：清空应用数据后开启**飞行模式**冷启动，确认直接进入游戏库空状态且无联网报错；进入「设置 → 关于与合规」，确认离线单机说明、动态版本号、Azahar `2127.1.1` 与 GPLv3+ 开源声明完整可读，点击「查看代码」在断网/无浏览器场景下优雅降级为复制链接且应用自身无联网请求；确认华为 AGC 控制台已配置标准托管隐私政策声明。
-- [ ] **全流程单机验证**：纯断网状态下完成 ROM 导入与 `.cia` 安装（含游戏本体、更新补丁/DLC，验证实时进度、自动入库及移除时选择卸载释放空间且保留游戏存档）、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、即时存档存取、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及沙箱存档 `.zip` 导出至系统「文件管理」。
+- [ ] **全流程单机验证**：纯断网状态下完成首次自动挂载公共目录（`我的手机/Download/素荣`）与冷启动持久化校验、ROM 导入与 `.cia` 安装（含游戏本体、更新补丁/DLC，验证实时进度、自动入库及移除时选择卸载释放空间且保留游戏存档）、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、原生存档/即时存档存取与 `log/surong_log.txt` 落盘、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及存档 `.zip` 导出至系统「文件管理」。
 - [ ] **文件与异常健壮性**：验证导入损坏文件、加密 ROM/CIA、剩余空间不足时安装 CIA、取消文件选择器、原 ROM 文件被移走或已安装 CIA 内容缺失后再点击启动、无存档时点击导出及清空游戏库索引等边界场景，均给出友好中文提示且不崩溃。
 - [ ] **品牌与非官方移植合规核查**：确认应用名（`素荣`）、包名（`com.hachi.surong`）、桌面图标与名称、首页/设置/菜单文案及导出存档文件名（`surong_saves_*.zip`）均不含 `Azahar` 品牌词且图标不与上游官方 Logo 混淆；「关于」页清晰声明非官方衍生移植属性并完整保留 GPLv3+ 上游署名与仓库地址。
 - [ ] **合规素材与二进制核查**：确认应用内不含任何商业 ROM/BIOS/密钥、联网请求及外部下载链接；`libentry.so` 零 `RWE` 段且 `DT_NEEDED` 100% 兼容 API 20；商店截屏素材全部来自开源 Homebrew。
