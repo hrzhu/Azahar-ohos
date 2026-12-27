@@ -1378,6 +1378,14 @@ GamepadStatus CoreRunner::GetGamepadStatus() const {
     return OhosGamepad::GetInstance().GetStatus();
 }
 
+GamepadLastKeyEvent CoreRunner::GetLastPressedGamepadKey() const {
+    return OhosGamepad::GetInstance().GetLastPressedKey();
+}
+
+void CoreRunner::DispatchGamepadKeyEvent(int32_t key_code, bool pressed) {
+    OhosGamepad::GetInstance().HandleHostKeyEvent(key_code, pressed);
+}
+
 bool CoreRunner::SetGamepadButtonMapping(int32_t physical_key_code, int32_t button_3ds) {
     return OhosGamepad::GetInstance().SetButtonMapping(physical_key_code, button_3ds);
 }
@@ -1388,6 +1396,14 @@ std::vector<GamepadButtonBinding> CoreRunner::GetGamepadButtonMapping() const {
 
 void CoreRunner::ResetGamepadMapping() {
     OhosGamepad::GetInstance().ResetMapping();
+}
+
+void CoreRunner::SetSwitchProFixEnabled(bool enabled) {
+    OhosGamepad::GetInstance().SetSwitchProFixEnabled(enabled);
+}
+
+bool CoreRunner::IsSwitchProFixEnabled() const {
+    return OhosGamepad::GetInstance().IsSwitchProFixEnabled();
 }
 
 std::string CoreRunner::BuildSaveStatePath(uint64_t title_id, uint32_t slot) {

@@ -1090,6 +1090,61 @@ napi_value ResetGamepadMapping(napi_env env, napi_callback_info /*info*/) {
     return MakeUndefined(env);
 }
 
+// dispatchGamepadKeyEvent(keyCode: number, pressed: boolean): void
+napi_value DispatchGamepadKeyEvent(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, nullptr,
+                              "dispatchGamepadKeyEvent requires (keyCode, pressed)");
+        return nullptr;
+    }
+    int32_t key_code = 0;
+    bool pressed = false;
+    if (napi_get_value_int32(env, argv[0], &key_code) != napi_ok ||
+        napi_get_value_bool(env, argv[1], &pressed) != napi_ok) {
+        napi_throw_type_error(env, nullptr,
+                              "dispatchGamepadKeyEvent expects (number, boolean)");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().DispatchGamepadKeyEvent(key_code, pressed);
+    return MakeUndefined(env);
+}
+
+// getLastPressedGamepadKey(): GamepadLastKeyEvent
+napi_value GetLastPressedGamepadKey(napi_env env, napi_callback_info /*info*/) {
+    const auto last = AzaharOhos::CoreRunner::GetInstance().GetLastPressedGamepadKey();
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok) {
+        return nullptr;
+    }
+    napi_set_named_property(env, obj, "keyCode", MakeInt32(env, last.key_code));
+    napi_set_named_property(env, obj, "seq", MakeDouble(env, static_cast<double>(last.seq)));
+    return obj;
+}
+
+// setSwitchProFixEnabled(enabled: boolean): void
+napi_value SetSwitchProFixEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setSwitchProFixEnabled requires (enabled: boolean)");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setSwitchProFixEnabled expects a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetSwitchProFixEnabled(enabled);
+    return MakeUndefined(env);
+}
+
+// isSwitchProFixEnabled(): boolean
+napi_value IsSwitchProFixEnabled(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().IsSwitchProFixEnabled());
+}
+
 // ============================================================================
 // Phase 3A: Save States (Slots 1 ~ 2, async Promise via napi_create_async_work)
 // ============================================================================
@@ -1766,6 +1821,14 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"getGamepadButtonMapping", nullptr, GetGamepadButtonMapping, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"resetGamepadMapping", nullptr, ResetGamepadMapping, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"dispatchGamepadKeyEvent", nullptr, DispatchGamepadKeyEvent, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getLastPressedGamepadKey", nullptr, GetLastPressedGamepadKey, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setSwitchProFixEnabled", nullptr, SetSwitchProFixEnabled, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"isSwitchProFixEnabled", nullptr, IsSwitchProFixEnabled, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"saveState", nullptr, SaveState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"loadState", nullptr, LoadState, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -28,6 +28,7 @@ constexpr int32_t BUTTON_B = 2302;
 constexpr int32_t BUTTON_C = 2303;
 constexpr int32_t BUTTON_X = 2304;
 constexpr int32_t BUTTON_Y = 2305;
+constexpr int32_t BUTTON_Z = 2306;
 constexpr int32_t BUTTON_L1 = 2307;
 constexpr int32_t BUTTON_R1 = 2308;
 constexpr int32_t BUTTON_L2 = 2309;
@@ -49,6 +50,11 @@ struct GamepadStatus {
     int32_t connected_count{0};
     std::string active_device_name;
     int64_t last_input_timestamp_ms{0};
+};
+
+struct GamepadLastKeyEvent {
+    int32_t key_code{0};
+    uint64_t seq{0};
 };
 
 /**
@@ -77,8 +83,21 @@ public:
     std::vector<GamepadButtonBinding> GetButtonMapping() const;
     void ResetMapping();
 
+    /// Controls automatic Switch Pro (0x057E:0x2009) default keymap workaround on HarmonyOS.
+    /// Default ON; users can turn it OFF if a future HarmonyOS release fixes the HID driver.
+    void SetSwitchProFixEnabled(bool enabled);
+    bool IsSwitchProFixEnabled() const;
+
     /// Snapshot of connected gamepad count, active device name, and last input Unix timestamp (ms).
     GamepadStatus GetStatus() const;
+
+    /// Returns the most recently pressed physical gamepad keyCode with a monotonic sequence number
+    /// (used by the UI key-mapping capture modal to capture Kit, Nonstandard, and Trigger inputs).
+    GamepadLastKeyEvent GetLastPressedKey() const;
+
+    /// Fallback host KeyEvent path from ArkUI onKeyEvent for keys that GameControllerKit does not
+    /// dispatch to its standard monitors (e.g. KEYCODE_BUTTON_SELECT=2311 or nonstandard mappings).
+    void HandleHostKeyEvent(int32_t key_code, bool pressed);
 
     /// Internal callback dispatchers (invoked by static C trampolines)
     void HandleDeviceEvent(const void* device_event);
@@ -93,8 +112,16 @@ private:
 
     struct KitApi;
     class CallbackGuard;
+    struct DeviceMeta {
+        std::string name;
+        int32_t vendor{0};
+        int32_t product{0};
+    };
 
-    void LoadDefaultMappingLocked();
+    static bool IsSwitchProDevice(const DeviceMeta& meta) noexcept;
+    void LoadStandardDefaultMappingLocked();
+    void LoadSwitchProDefaultMappingLocked();
+    void LoadDefaultMappingForActiveDeviceLocked();
     void RefreshConnectedDevicesLocked(KitApi* api);
     void RecomputeButtonMaskLocked();
     void ClearPressedStateLocked();
@@ -113,15 +140,25 @@ private:
     std::condition_variable drain_cv_;
 
     mutable std::mutex state_mutex_;
-    std::map<std::string, std::string> connected_devices_; // deviceId -> display name
+    std::map<std::string, DeviceMeta> connected_devices_; // deviceId -> metadata
     std::string active_device_id_;
     std::string active_device_name_;
+    bool has_custom_mapping_{false};
+    bool switch_pro_fix_enabled_{true};
+    bool active_profile_is_switch_pro_{false};
     std::unordered_map<int32_t, Button3DS> button_mapping_;
 
     // Track pressed physical keys separately by source so digital & axis events never cancel each other
     std::set<int32_t> pressed_digital_keys_;
     std::set<int32_t> pressed_hat_keys_;
     std::set<int32_t> pressed_trigger_keys_;
+    std::set<int32_t> pressed_host_keys_;
+
+    // Keys observed from GameControllerKit in the current session (prevents duplicate host KeyEvent input)
+    std::set<int32_t> kit_seen_keys_;
+
+    int32_t last_pressed_key_code_{0};
+    uint64_t last_pressed_key_seq_{0};
 
     std::atomic<int64_t> last_input_timestamp_ms_{0};
 };

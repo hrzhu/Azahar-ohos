@@ -198,9 +198,13 @@ public:
 
     /// Physical gamepad status & runtime button mapping
     GamepadStatus GetGamepadStatus() const;
+    GamepadLastKeyEvent GetLastPressedGamepadKey() const;
+    void DispatchGamepadKeyEvent(int32_t key_code, bool pressed);
     bool SetGamepadButtonMapping(int32_t physical_key_code, int32_t button_3ds);
     std::vector<GamepadButtonBinding> GetGamepadButtonMapping() const;
     void ResetGamepadMapping();
+    void SetSwitchProFixEnabled(bool enabled);
+    bool IsSwitchProFixEnabled() const;
 
     /// Thread-safe 2-slot Save States (works safely in both Running and Paused states)
     SaveStateResult SaveState(int32_t slot);

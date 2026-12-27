@@ -82,6 +82,7 @@ export const enum GamepadKeyCode {
   ButtonC = 2303,
   ButtonX = 2304,
   ButtonY = 2305,
+  ButtonZ = 2306,
   ButtonL1 = 2307,
   ButtonR1 = 2308,
   ButtonL2 = 2309,
@@ -173,6 +174,11 @@ export interface GamepadStatus {
 export interface GamepadButtonBinding {
   keyCode: number;
   button: number;
+}
+
+export interface GamepadLastKeyEvent {
+  keyCode: number;
+  seq: number;
 }
 
 export interface SaveStateResult {
@@ -314,6 +320,10 @@ export const getGamepadStatus: () => GamepadStatus;
 export const setGamepadButtonMapping: (physicalKeyCode: number, button: number) => boolean;
 export const getGamepadButtonMapping: () => GamepadButtonBinding[];
 export const resetGamepadMapping: () => void;
+export const dispatchGamepadKeyEvent: (keyCode: number, pressed: boolean) => void;
+export const getLastPressedGamepadKey: () => GamepadLastKeyEvent;
+export const setSwitchProFixEnabled: (enabled: boolean) => void;
+export const isSwitchProFixEnabled: () => boolean;
 
 export const saveState: (slot: number) => Promise<SaveStateResult>;
 export const loadState: (slot: number) => Promise<SaveStateResult>;

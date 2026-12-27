@@ -47,6 +47,8 @@ using FnDeviceEventGetDeviceInfo =
     GameController_ErrorCode (*)(const GameDevice_DeviceEvent*, GameDevice_DeviceInfo**);
 using FnDeviceInfoGetString =
     GameController_ErrorCode (*)(const GameDevice_DeviceInfo*, char**);
+using FnDeviceInfoGetInt32 =
+    GameController_ErrorCode (*)(const GameDevice_DeviceInfo*, int32_t*);
 using FnDeviceInfoGetDeviceType =
     GameController_ErrorCode (*)(const GameDevice_DeviceInfo*, GameDevice_DeviceType*);
 
@@ -61,6 +63,8 @@ using FnButtonEventGetAction =
     GameController_ErrorCode (*)(const GamePad_ButtonEvent*, GamePad_Button_ActionType*);
 using FnButtonEventGetCode =
     GameController_ErrorCode (*)(const GamePad_ButtonEvent*, int32_t*);
+using FnButtonEventGetCodeName =
+    GameController_ErrorCode (*)(const GamePad_ButtonEvent*, char**);
 
 using FnAxisEventGetDeviceId = GameController_ErrorCode (*)(const GamePad_AxisEvent*, char**);
 using FnAxisEventGetSourceType =
@@ -109,11 +113,14 @@ struct OhosGamepad::KitApi {
     FnDeviceEventGetDeviceInfo device_event_get_device_info{nullptr};
     FnDeviceInfoGetString device_info_get_device_id{nullptr};
     FnDeviceInfoGetString device_info_get_name{nullptr};
+    FnDeviceInfoGetInt32 device_info_get_product{nullptr};
+    FnDeviceInfoGetInt32 device_info_get_vendor{nullptr};
     FnDeviceInfoGetDeviceType device_info_get_device_type{nullptr};
 
     FnButtonEventGetDeviceId button_event_get_device_id{nullptr};
     FnButtonEventGetAction button_event_get_action{nullptr};
     FnButtonEventGetCode button_event_get_code{nullptr};
+    FnButtonEventGetCodeName button_event_get_code_name{nullptr};
 
     FnAxisEventGetDeviceId axis_event_get_device_id{nullptr};
     FnAxisEventGetSourceType axis_event_get_source_type{nullptr};
@@ -179,7 +186,7 @@ OhosGamepad& OhosGamepad::GetInstance() {
 
 OhosGamepad::OhosGamepad() {
     std::scoped_lock lock(state_mutex_);
-    LoadDefaultMappingLocked();
+    LoadStandardDefaultMappingLocked();
 }
 
 OhosGamepad::~OhosGamepad() {
@@ -213,7 +220,19 @@ void OhosGamepad::ApplyRadialDeadzone(float& x, float& y, float deadzone) noexce
     y = (y / mag) * rescaled;
 }
 
-void OhosGamepad::LoadDefaultMappingLocked() {
+bool OhosGamepad::IsSwitchProDevice(const DeviceMeta& meta) noexcept {
+    constexpr int32_t kNintendoVendor = 0x057E;
+    constexpr int32_t kSwitchProProduct = 0x2009;
+    if (meta.vendor == kNintendoVendor && meta.product == kSwitchProProduct) {
+        return true;
+    }
+    if (meta.product == kSwitchProProduct && meta.vendor == 0) {
+        return true;
+    }
+    return meta.name.find("Pro Controller") != std::string::npos;
+}
+
+void OhosGamepad::LoadStandardDefaultMappingLocked() {
     button_mapping_.clear();
     button_mapping_[GamepadKeyCode::BUTTON_A] = Button3DS::A;
     button_mapping_[GamepadKeyCode::BUTTON_B] = Button3DS::B;
@@ -231,6 +250,51 @@ void OhosGamepad::LoadDefaultMappingLocked() {
     button_mapping_[GamepadKeyCode::BUTTON_SELECT] = Button3DS::Select;
     button_mapping_[GamepadKeyCode::BUTTON_C] = Button3DS::Select;
     button_mapping_[GamepadKeyCode::BUTTON_MODE] = Button3DS::Home;
+    active_profile_is_switch_pro_ = false;
+}
+
+void OhosGamepad::LoadSwitchProDefaultMappingLocked() {
+    // Verified on HarmonyOS API 26 with Nintendo Switch Pro & 8BitDo Ultimate 2 (Switch mode)
+    // (0x057E:0x2009): HarmonyOS HID reports shifted codes and maps Capture to 2314.
+    button_mapping_.clear();
+    button_mapping_[GamepadKeyCode::BUTTON_B] = Button3DS::A;
+    button_mapping_[GamepadKeyCode::BUTTON_A] = Button3DS::B;
+    button_mapping_[GamepadKeyCode::BUTTON_Y] = Button3DS::X;
+    button_mapping_[GamepadKeyCode::BUTTON_C] = Button3DS::Y;
+    button_mapping_[GamepadKeyCode::DPAD_UP] = Button3DS::Up;
+    button_mapping_[GamepadKeyCode::DPAD_DOWN] = Button3DS::Down;
+    button_mapping_[GamepadKeyCode::DPAD_LEFT] = Button3DS::Left;
+    button_mapping_[GamepadKeyCode::DPAD_RIGHT] = Button3DS::Right;
+    button_mapping_[GamepadKeyCode::BUTTON_X] = Button3DS::L;
+    button_mapping_[GamepadKeyCode::BUTTON_MODE] = Button3DS::R;
+    button_mapping_[GamepadKeyCode::BUTTON_L1] = Button3DS::ZL;
+    button_mapping_[GamepadKeyCode::BUTTON_R1] = Button3DS::ZR;
+    button_mapping_[GamepadKeyCode::BUTTON_L2] = Button3DS::Select;
+    button_mapping_[GamepadKeyCode::BUTTON_R2] = Button3DS::Start;
+    button_mapping_[GamepadKeyCode::BUTTON_THUMBL] = Button3DS::Home; // Capture button
+    active_profile_is_switch_pro_ = true;
+}
+
+void OhosGamepad::LoadDefaultMappingForActiveDeviceLocked() {
+    bool use_switch_pro = false;
+    if (switch_pro_fix_enabled_) {
+        auto it = connected_devices_.find(active_device_id_);
+        if (it != connected_devices_.end()) {
+            use_switch_pro = IsSwitchProDevice(it->second);
+        }
+    }
+    if (use_switch_pro) {
+        LoadSwitchProDefaultMappingLocked();
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "[Profile] auto-loaded Switch Pro default mapping for %{public}s",
+                     active_device_name_.c_str());
+    } else {
+        LoadStandardDefaultMappingLocked();
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "[Profile] auto-loaded Standard default mapping for %{public}s (fix=%{public}d)",
+                     active_device_name_.empty() ? "default" : active_device_name_.c_str(),
+                     switch_pro_fix_enabled_ ? 1 : 0);
+    }
 }
 
 bool OhosGamepad::Initialize() {
@@ -252,7 +316,7 @@ bool OhosGamepad::Initialize() {
 
     auto* loaded = new KitApi();
 
-    // Resolve strictly @since 21 symbols (skipping @since 26.0.1 additions)
+    // Resolve @since 21 core symbols plus optional @since 26.0.1 extensions (null-checked on older APIs)
     ResolveSym(handle, "OH_GameDevice_GetAllDeviceInfos", loaded->get_all_device_infos);
     ResolveSym(handle, "OH_GameDevice_DestroyAllDeviceInfos", loaded->destroy_all_device_infos);
     ResolveSym(handle, "OH_GameDevice_AllDeviceInfos_GetCount", loaded->all_device_infos_get_count);
@@ -267,12 +331,16 @@ bool OhosGamepad::Initialize() {
                loaded->device_event_get_device_info);
     ResolveSym(handle, "OH_GameDevice_DeviceInfo_GetDeviceId", loaded->device_info_get_device_id);
     ResolveSym(handle, "OH_GameDevice_DeviceInfo_GetName", loaded->device_info_get_name);
+    ResolveSym(handle, "OH_GameDevice_DeviceInfo_GetProduct", loaded->device_info_get_product);
+    ResolveSym(handle, "OH_GameDevice_DeviceInfo_GetVendor", loaded->device_info_get_vendor);
     ResolveSym(handle, "OH_GameDevice_DeviceInfo_GetDeviceType",
                loaded->device_info_get_device_type);
 
     ResolveSym(handle, "OH_GamePad_ButtonEvent_GetDeviceId", loaded->button_event_get_device_id);
     ResolveSym(handle, "OH_GamePad_ButtonEvent_GetButtonAction", loaded->button_event_get_action);
     ResolveSym(handle, "OH_GamePad_ButtonEvent_GetButtonCode", loaded->button_event_get_code);
+    ResolveSym(handle, "OH_GamePad_ButtonEvent_GetButtonCodeName",
+               loaded->button_event_get_code_name);
 
     ResolveSym(handle, "OH_GamePad_AxisEvent_GetDeviceId", loaded->axis_event_get_device_id);
     ResolveSym(handle, "OH_GamePad_AxisEvent_GetAxisSourceType",
@@ -317,7 +385,7 @@ bool OhosGamepad::Initialize() {
                     &OnButtonMonitorCallback<GamepadKeyCode::BUTTON_START>);
     add_btn_monitor("OH_GamePad_ButtonHome_RegisterButtonInputMonitor",
                     "OH_GamePad_ButtonHome_UnregisterButtonInputMonitor",
-                    &OnButtonMonitorCallback<GamepadKeyCode::BUTTON_MODE>);
+                    &OnButtonMonitorCallback<GamepadKeyCode::BUTTON_SELECT>);
     add_btn_monitor("OH_GamePad_LeftShoulder_RegisterButtonInputMonitor",
                     "OH_GamePad_LeftShoulder_UnregisterButtonInputMonitor",
                     &OnButtonMonitorCallback<GamepadKeyCode::BUTTON_L1>);
@@ -348,6 +416,10 @@ bool OhosGamepad::Initialize() {
     add_btn_monitor("OH_GamePad_RightThumbstick_RegisterButtonInputMonitor",
                     "OH_GamePad_RightThumbstick_UnregisterButtonInputMonitor",
                     &OnButtonMonitorCallback<GamepadKeyCode::BUTTON_THUMBR>);
+    // Optional @since 26.0.1 nonstandard button monitor (captures vendor/nonstandard keys)
+    add_btn_monitor("OH_GamePad_ButtonNonstandard_RegisterButtonInputMonitor",
+                    "OH_GamePad_ButtonNonstandard_UnregisterButtonInputMonitor",
+                    &OnButtonMonitorCallback<0>);
 
     auto add_axis_monitor = [&](const char* reg_name, const char* unreg_name) {
         KitApi::AxisMonitorPair pair{};
@@ -458,6 +530,7 @@ void OhosGamepad::Shutdown() {
         connected_devices_.clear();
         active_device_id_.clear();
         active_device_name_.clear();
+        kit_seen_keys_.clear();
         ClearPressedStateLocked();
     }
     OhosInputHub::GetInstance().ResetGamepadInputs();
@@ -504,11 +577,19 @@ void OhosGamepad::RefreshConnectedDevicesLocked(KitApi* api) {
 
             char* raw_id = nullptr;
             char* raw_name = nullptr;
+            int32_t product = 0;
+            int32_t vendor = 0;
             if (api->device_info_get_device_id) {
                 (void)api->device_info_get_device_id(info, &raw_id);
             }
             if (api->device_info_get_name) {
                 (void)api->device_info_get_name(info, &raw_name);
+            }
+            if (api->device_info_get_product) {
+                (void)api->device_info_get_product(info, &product);
+            }
+            if (api->device_info_get_vendor) {
+                (void)api->device_info_get_vendor(info, &vendor);
             }
             const std::string dev_id = TakeKitString(raw_id);
             const std::string dev_name = TakeKitString(raw_name);
@@ -519,11 +600,18 @@ void OhosGamepad::RefreshConnectedDevicesLocked(KitApi* api) {
 
             if (dev_type == GAME_PAD && !dev_id.empty()) {
                 const std::string display = dev_name.empty() ? "Gamepad" : dev_name;
-                connected_devices_[dev_id] = display;
+                connected_devices_[dev_id] = {display, vendor, product};
                 if (active_device_id_.empty()) {
                     active_device_id_ = dev_id;
                     active_device_name_ = display;
+                    if (!has_custom_mapping_) {
+                        LoadDefaultMappingForActiveDeviceLocked();
+                    }
                 }
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "Gamepad detected: id=%{public}s name=%{public}s "
+                             "vendor=0x%{public}04x product=0x%{public}04x",
+                             dev_id.c_str(), display.c_str(), vendor, product);
             }
         }
     }
@@ -535,6 +623,7 @@ void OhosGamepad::ClearPressedStateLocked() {
     pressed_digital_keys_.clear();
     pressed_hat_keys_.clear();
     pressed_trigger_keys_.clear();
+    pressed_host_keys_.clear();
 }
 
 void OhosGamepad::RecomputeButtonMaskLocked() {
@@ -553,6 +642,7 @@ void OhosGamepad::RecomputeButtonMaskLocked() {
     accumulate(pressed_digital_keys_);
     accumulate(pressed_hat_keys_);
     accumulate(pressed_trigger_keys_);
+    accumulate(pressed_host_keys_);
     OhosInputHub::GetInstance().SetGamepadButtonMask(mask);
 }
 
@@ -561,14 +651,18 @@ void OhosGamepad::RecordActivityLocked(const std::string& device_id) {
     if (device_id.empty()) {
         return;
     }
+    const bool switched = (active_device_id_ != device_id);
     auto it = connected_devices_.find(device_id);
     if (it == connected_devices_.end()) {
-        connected_devices_[device_id] = "Gamepad";
+        connected_devices_[device_id] = {"Gamepad", 0, 0};
         active_device_id_ = device_id;
         active_device_name_ = "Gamepad";
     } else {
         active_device_id_ = device_id;
-        active_device_name_ = it->second;
+        active_device_name_ = it->second.name;
+    }
+    if (switched && !has_custom_mapping_) {
+        LoadDefaultMappingForActiveDeviceLocked();
     }
 }
 
@@ -599,11 +693,19 @@ void OhosGamepad::HandleDeviceEvent(const void* raw_event) {
 
     char* raw_id = nullptr;
     char* raw_name = nullptr;
+    int32_t product = 0;
+    int32_t vendor = 0;
     if (api->device_info_get_device_id) {
         (void)api->device_info_get_device_id(info, &raw_id);
     }
     if (api->device_info_get_name) {
         (void)api->device_info_get_name(info, &raw_name);
+    }
+    if (api->device_info_get_product) {
+        (void)api->device_info_get_product(info, &product);
+    }
+    if (api->device_info_get_vendor) {
+        (void)api->device_info_get_vendor(info, &vendor);
     }
     const std::string dev_id = TakeKitString(raw_id);
     const std::string dev_name = TakeKitString(raw_name);
@@ -620,12 +722,17 @@ void OhosGamepad::HandleDeviceEvent(const void* raw_event) {
     if (status == ONLINE) {
         if (dev_type == GAME_PAD || dev_type == UNKNOWN) {
             const std::string display = dev_name.empty() ? "Gamepad" : dev_name;
-            connected_devices_[dev_id] = display;
+            connected_devices_[dev_id] = {display, vendor, product};
             active_device_id_ = dev_id;
             active_device_name_ = display;
+            if (!has_custom_mapping_) {
+                LoadDefaultMappingForActiveDeviceLocked();
+            }
             OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                         "Gamepad connected: id=%{public}s name=%{public}s total=%{public}zu",
-                         dev_id.c_str(), display.c_str(), connected_devices_.size());
+                         "Gamepad connected: id=%{public}s name=%{public}s "
+                         "vendor=0x%{public}04x product=0x%{public}04x total=%{public}zu",
+                         dev_id.c_str(), display.c_str(), vendor, product,
+                         connected_devices_.size());
         }
     } else {
         connected_devices_.erase(dev_id);
@@ -635,10 +742,14 @@ void OhosGamepad::HandleDeviceEvent(const void* raw_event) {
             OhosInputHub::GetInstance().ResetGamepadInputs();
             if (!connected_devices_.empty()) {
                 active_device_id_ = connected_devices_.begin()->first;
-                active_device_name_ = connected_devices_.begin()->second;
+                active_device_name_ = connected_devices_.begin()->second.name;
             } else {
                 active_device_id_.clear();
                 active_device_name_.clear();
+                kit_seen_keys_.clear();
+            }
+            if (!has_custom_mapping_) {
+                LoadDefaultMappingForActiveDeviceLocked();
             }
         }
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -666,6 +777,12 @@ void OhosGamepad::HandleButtonEvent(const void* raw_event, int32_t fallback_key_
         (void)api->button_event_get_code(event, &code);
     }
 
+    char* raw_code_name = nullptr;
+    if (api->button_event_get_code_name) {
+        (void)api->button_event_get_code_name(event, &raw_code_name);
+    }
+    const std::string code_name = TakeKitString(raw_code_name);
+
     char* raw_id = nullptr;
     if (api->button_event_get_device_id) {
         (void)api->button_event_get_device_id(event, &raw_id);
@@ -676,22 +793,59 @@ void OhosGamepad::HandleButtonEvent(const void* raw_event, int32_t fallback_key_
     if (backgrounded_.load(std::memory_order_acquire)) {
         return;
     }
-    // Prefer the physical code reported by the kit when it has an explicit binding;
-    // otherwise fall back to the monitor's canonical key code.
+
+    if (code > 0) {
+        kit_seen_keys_.insert(code);
+    }
+    if (fallback_key_code > 0) {
+        kit_seen_keys_.insert(fallback_key_code);
+    }
+
+    // For nonstandard monitor (fallback_key_code == 0), rely directly on the kit's reported code.
+    // Otherwise prefer the reported physical code when explicitly bound or when fallback is unbound.
     int32_t effective_code = fallback_key_code;
-    if (code > 0 && (button_mapping_.find(code) != button_mapping_.end() ||
-                     button_mapping_.find(fallback_key_code) == button_mapping_.end())) {
+    if (fallback_key_code <= 0) {
+        effective_code = code;
+    } else if (code > 0 && (button_mapping_.find(code) != button_mapping_.end() ||
+                            button_mapping_.find(fallback_key_code) == button_mapping_.end())) {
         effective_code = code;
     }
 
+    if (effective_code <= 0) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "[KitBtn] ignored invalid code=%{public}d name=%{public}s fallback=%{public}d "
+                     "action=%{public}s",
+                     code, code_name.empty() ? "-" : code_name.c_str(), fallback_key_code,
+                     action == DOWN ? "DOWN" : "UP");
+        return;
+    }
+
+    const auto map_it = button_mapping_.find(effective_code);
+    const int32_t mapped_btn =
+        (map_it != button_mapping_.end()) ? static_cast<int32_t>(map_it->second) : -1;
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "[KitBtn] src=%{public}s code=%{public}d name=%{public}s fallback=%{public}d "
+                 "eff=%{public}d action=%{public}s mappedBtn=%{public}d",
+                 fallback_key_code <= 0 ? "nonstandard" : "std", code,
+                 code_name.empty() ? "-" : code_name.c_str(), fallback_key_code, effective_code,
+                 action == DOWN ? "DOWN" : "UP", mapped_btn);
+
     if (action == DOWN) {
         pressed_digital_keys_.insert(effective_code);
+        last_pressed_key_code_ = effective_code;
+        ++last_pressed_key_seq_;
     } else {
         pressed_digital_keys_.erase(effective_code);
+        pressed_host_keys_.erase(effective_code);
         if (code > 0) {
             pressed_digital_keys_.erase(code);
+            pressed_host_keys_.erase(code);
         }
-        pressed_digital_keys_.erase(fallback_key_code);
+        if (fallback_key_code > 0) {
+            pressed_digital_keys_.erase(fallback_key_code);
+            pressed_host_keys_.erase(fallback_key_code);
+        }
     }
 
     RecomputeButtonMaskLocked();
@@ -790,17 +944,27 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
         if (backgrounded_.load(std::memory_order_acquire)) {
             break;
         }
-        pressed_hat_keys_.clear();
+        std::set<int32_t> new_hat_keys;
         if (hat_x < -kDpadAxisThreshold) {
-            pressed_hat_keys_.insert(GamepadKeyCode::DPAD_LEFT);
+            new_hat_keys.insert(GamepadKeyCode::DPAD_LEFT);
         } else if (hat_x > kDpadAxisThreshold) {
-            pressed_hat_keys_.insert(GamepadKeyCode::DPAD_RIGHT);
+            new_hat_keys.insert(GamepadKeyCode::DPAD_RIGHT);
         }
         if (hat_y < -kDpadAxisThreshold) {
-            pressed_hat_keys_.insert(GamepadKeyCode::DPAD_UP);
+            new_hat_keys.insert(GamepadKeyCode::DPAD_UP);
         } else if (hat_y > kDpadAxisThreshold) {
-            pressed_hat_keys_.insert(GamepadKeyCode::DPAD_DOWN);
+            new_hat_keys.insert(GamepadKeyCode::DPAD_DOWN);
         }
+        for (int32_t k : new_hat_keys) {
+            if (pressed_hat_keys_.find(k) == pressed_hat_keys_.end()) {
+                last_pressed_key_code_ = k;
+                ++last_pressed_key_seq_;
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "[KitAxis] DPAD DOWN key=%{public}d hat=(%{public}.2f,%{public}.2f)", k,
+                             hat_x, hat_y);
+            }
+        }
+        pressed_hat_keys_ = std::move(new_hat_keys);
         RecomputeButtonMaskLocked();
         if (!pressed_hat_keys_.empty()) {
             RecordActivityLocked(dev_id);
@@ -818,11 +982,24 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
         if (backgrounded_.load(std::memory_order_acquire)) {
             break;
         }
+        const bool was_pressed =
+            (pressed_trigger_keys_.find(GamepadKeyCode::BUTTON_L2) != pressed_trigger_keys_.end());
         if (pressed) {
             pressed_trigger_keys_.insert(GamepadKeyCode::BUTTON_L2);
+            if (!was_pressed) {
+                last_pressed_key_code_ = GamepadKeyCode::BUTTON_L2;
+                ++last_pressed_key_seq_;
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "[KitAxis] LEFT_TRIGGER DOWN key=%{public}d brake=%{public}.2f",
+                             GamepadKeyCode::BUTTON_L2, brake);
+            }
             RecordActivityLocked(dev_id);
         } else {
             pressed_trigger_keys_.erase(GamepadKeyCode::BUTTON_L2);
+            if (was_pressed) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "[KitAxis] LEFT_TRIGGER UP key=%{public}d", GamepadKeyCode::BUTTON_L2);
+            }
         }
         RecomputeButtonMaskLocked();
         break;
@@ -838,11 +1015,25 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
         if (backgrounded_.load(std::memory_order_acquire)) {
             break;
         }
+        const bool was_pressed =
+            (pressed_trigger_keys_.find(GamepadKeyCode::BUTTON_R2) != pressed_trigger_keys_.end());
         if (pressed) {
             pressed_trigger_keys_.insert(GamepadKeyCode::BUTTON_R2);
+            if (!was_pressed) {
+                last_pressed_key_code_ = GamepadKeyCode::BUTTON_R2;
+                ++last_pressed_key_seq_;
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "[KitAxis] RIGHT_TRIGGER DOWN key=%{public}d gas=%{public}.2f",
+                             GamepadKeyCode::BUTTON_R2, gas);
+            }
             RecordActivityLocked(dev_id);
         } else {
             pressed_trigger_keys_.erase(GamepadKeyCode::BUTTON_R2);
+            if (was_pressed) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "[KitAxis] RIGHT_TRIGGER UP key=%{public}d",
+                             GamepadKeyCode::BUTTON_R2);
+            }
         }
         RecomputeButtonMaskLocked();
         break;
@@ -853,20 +1044,76 @@ void OhosGamepad::HandleAxisEvent(const void* raw_event) {
     }
 }
 
+void OhosGamepad::HandleHostKeyEvent(int32_t key_code, bool pressed) {
+    if (key_code <= 0 || backgrounded_.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::scoped_lock slock(state_mutex_);
+    if (backgrounded_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const bool kit_handled = (kit_seen_keys_.find(key_code) != kit_seen_keys_.end());
+    const auto map_it = button_mapping_.find(key_code);
+    const int32_t mapped_btn =
+        (map_it != button_mapping_.end()) ? static_cast<int32_t>(map_it->second) : -1;
+
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "[HostKey] code=%{public}d action=%{public}s kitHandled=%{public}d "
+                 "mappedBtn=%{public}d",
+                 key_code, pressed ? "DOWN" : "UP", kit_handled ? 1 : 0, mapped_btn);
+
+    if (pressed) {
+        if (!kit_handled) {
+            pressed_host_keys_.insert(key_code);
+            last_pressed_key_code_ = key_code;
+            ++last_pressed_key_seq_;
+            RecomputeButtonMaskLocked();
+            RecordActivityLocked("");
+        }
+    } else {
+        if (pressed_host_keys_.erase(key_code) > 0) {
+            RecomputeButtonMaskLocked();
+        }
+    }
+}
+
 bool OhosGamepad::SetButtonMapping(int32_t physical_key_code, int32_t button_3ds) {
     if (physical_key_code <= 0) {
         return false;
     }
     std::scoped_lock slock(state_mutex_);
+    has_custom_mapping_ = true;
     if (button_3ds < 0) {
-        button_mapping_.erase(physical_key_code);
+        const bool removed = button_mapping_.erase(physical_key_code) > 0;
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "[Map] unbind key=%{public}d removed=%{public}d", physical_key_code,
+                     removed ? 1 : 0);
         RecomputeButtonMaskLocked();
         return true;
     }
     if (!IsValidButton3DS(button_3ds)) {
         return false;
     }
-    button_mapping_[physical_key_code] = static_cast<Button3DS>(button_3ds);
+
+    // 1-to-1 exclusive binding: release any physical key(s) previously bound to this 3DS button
+    const auto target = static_cast<Button3DS>(button_3ds);
+    int32_t released_count = 0;
+    for (auto it = button_mapping_.begin(); it != button_mapping_.end();) {
+        if (it->second == target && it->first != physical_key_code) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "[Map] release old key=%{public}d from btn3ds=%{public}d", it->first,
+                         button_3ds);
+            it = button_mapping_.erase(it);
+            ++released_count;
+        } else {
+            ++it;
+        }
+    }
+    button_mapping_[physical_key_code] = target;
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "[Map] bind key=%{public}d -> btn3ds=%{public}d (released=%{public}d)",
+                 physical_key_code, button_3ds, released_count);
     RecomputeButtonMaskLocked();
     return true;
 }
@@ -887,8 +1134,29 @@ std::vector<GamepadButtonBinding> OhosGamepad::GetButtonMapping() const {
 
 void OhosGamepad::ResetMapping() {
     std::scoped_lock slock(state_mutex_);
-    LoadDefaultMappingLocked();
+    has_custom_mapping_ = false;
+    LoadDefaultMappingForActiveDeviceLocked();
     RecomputeButtonMaskLocked();
+}
+
+void OhosGamepad::SetSwitchProFixEnabled(bool enabled) {
+    std::scoped_lock slock(state_mutex_);
+    if (switch_pro_fix_enabled_ == enabled) {
+        return;
+    }
+    switch_pro_fix_enabled_ = enabled;
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "[Profile] switchProFixEnabled=%{public}d customMap=%{public}d",
+                 enabled ? 1 : 0, has_custom_mapping_ ? 1 : 0);
+    if (!has_custom_mapping_) {
+        LoadDefaultMappingForActiveDeviceLocked();
+        RecomputeButtonMaskLocked();
+    }
+}
+
+bool OhosGamepad::IsSwitchProFixEnabled() const {
+    std::scoped_lock slock(state_mutex_);
+    return switch_pro_fix_enabled_;
 }
 
 GamepadStatus OhosGamepad::GetStatus() const {
@@ -899,6 +1167,11 @@ GamepadStatus OhosGamepad::GetStatus() const {
     status.connected_count = static_cast<int32_t>(connected_devices_.size());
     status.active_device_name = active_device_name_;
     return status;
+}
+
+GamepadLastKeyEvent OhosGamepad::GetLastPressedKey() const {
+    std::scoped_lock slock(state_mutex_);
+    return {last_pressed_key_code_, last_pressed_key_seq_};
 }
 
 } // namespace AzaharOhos
