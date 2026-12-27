@@ -967,57 +967,27 @@ struct Index {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.p().onSurface)
 
-            Text('请点击右下角「+」按钮或下方按钮选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件直接读取，或选择 .cia 安装包（支持游戏本体、更新与 DLC）安装至内置虚拟 SD 卡。')
+            Text('请点击右下角「+」按钮选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件直接读取，或选择 .cia 安装包（支持游戏本体、更新与 DLC）安装至内置虚拟 SD 卡。')
               .fontSize(14)
               .lineHeight(21)
               .fontColor(this.p().onSurfaceVariant)
               .textAlign(TextAlign.Center)
               .width('82%')
 
-            Row({ space: 12 }) {
-              Button() {
-                Row({ space: 8 }) {
-                  if (this.isImporting) {
-                    LoadingProgress()
-                      .width(16)
-                      .height(16)
-                      .color(this.p().onPrimary)
-                  } else {
-                    Image($r('app.media.ic_add'))
-                      .width(20)
-                      .height(20)
-                      .fillColor(this.p().onPrimary)
-                  }
-                  Text(this.isImporting ? '正在导入...' : '添加应用')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.p().onPrimary)
-                }
-                .padding({ left: 20, right: 22 })
-              }
-              .type(ButtonType.Capsule)
-              .height(42)
-              .backgroundColor(this.p().primary)
-              .enabled(!this.isImporting)
-              .onClick(() => {
-                this.handleImportRom();
-              })
-
-              if (this.sandboxRoms.length > 0) {
-                Button(`沙箱测试 (${this.sandboxRoms.length})`)
-                  .type(ButtonType.Capsule)
-                  .height(42)
-                  .padding({ left: 18, right: 18 })
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().onSecondaryContainer)
-                  .backgroundColor(this.p().secondaryContainer)
-                  .onClick(() => {
-                    this.showSandboxSheet = true;
-                  })
-              }
+            if (this.sandboxRoms.length > 0) {
+              Button(`沙箱测试 (${this.sandboxRoms.length})`)
+                .type(ButtonType.Capsule)
+                .height(42)
+                .padding({ left: 18, right: 18 })
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().onSecondaryContainer)
+                .backgroundColor(this.p().secondaryContainer)
+                .margin({ top: 4 })
+                .onClick(() => {
+                  this.showSandboxSheet = true;
+                })
             }
-            .margin({ top: 4 })
           }
           .width('100%')
           .height('100%')
@@ -1334,10 +1304,9 @@ struct Index {
         )
       }
       .width('100%')
-      .padding({ top: 8, bottom: 4 })
+      .padding({ top: 8, bottom: 8 })
     }
     .width('100%')
-    .padding({ bottom: Math.max(8, this.bottomAvoidVp) })
     .backgroundColor(this.p().surfaceContainer)
   }
 
