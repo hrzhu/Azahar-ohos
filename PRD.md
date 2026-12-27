@@ -40,6 +40,7 @@
 | 2026-12-27 | v1.0.16 | 对齐 PRD 内部措辞与实装状态：修正 §8/§10 中与 `v1.0.12` / FR-06 冲突的「禁止拉起浏览器」旧表述（改为用户主动点击「查看代码」时通过系统 `openLink` 交由系统浏览器打开，断网/失败自动降级复制链接，应用自身零 `INTERNET` 权限）；修正 §9 Phase 3 过时的 3~5 槽位表述以对齐 FR-05 的 2 槽位即时存档；同步记录启动/重启 N-API 接口异步化（`Promise<LaunchResult>`） | `docs(prd): 对齐 PRD 关于页外链与 2 槽位即时存档表述（v1.0.16）` |
 | 2026-12-27 | v1.0.17 | 用户数据目录迁移至公共存储：在严格保持零新增权限（仍仅声明 `FILE_ACCESS_PERSIST` 与 `VIBRATE` 两项静默普通权限）的前提下，通过 `DocumentViewPicker` 的 `DocumentPickerMode.DOWNLOAD` 一键免选路径挂载公共目录（系统「文件管理」显示为 `我的手机/Download/素荣`，底层映射 `/storage/Users/currentUser/Download/com.hachi.surong/`），统一存放 `sdmc/`、`nand/`、`states/`、`log/`（日志文件去品牌化为 `surong_log.txt`）、`shaders/`、`config/`、`sysdata/`、`cheats/`、`load/`、`dump/`；内置 C++ POSIX 探针（`probeDirectoryWritable`）与沙箱降级兜底、运行期安全目录切换（`switchUserDirectory`）与日志后端重开能力；设置页数据管理同步展示当前存储目录与 `log/` 概览 | `docs(prd): 将应用用户数据目录迁移至公共存储 Download/素荣（v1.0.17）` |
 | 2026-12-27 | v1.0.18 | 主界面空状态与底栏精简：移除应用列表为空时与右下角 `+` FAB 冗余的居中「添加应用」按钮并精简提示文案；修复非全屏窗口下底栏叠加 `TYPE_NAVIGATION_INDICATOR` 导致的底部留白偏大问题，恢复 Material 3 80vp 对称留白 | `docs(prd): 移除空列表冗余按钮并修正底栏对称留白（v1.0.18）` |
+| 2026-12-28 | v1.0.19 | 物理手柄兼容性增强与自动签名切换：运行时动态接入 Game Controller Kit `@since 26.0.1` 非标准按键监听（`OH_GamePad_ButtonNonstandard_*`）及 ArkUI `KeyEvent` 兜底转发（API 20~25 无害降级），修复部分手柄键值（如 `2313`）丢键与映射无效问题；手柄自定义映射改为 1 对 1 独占绑定（重绑新实体键自动释放该 3DS 键原有绑定）并支持原生轮询捕获模拟扳机与非标准键；针对当前鸿蒙系统下 Switch Pro（`0x057E:0x2009`）默认键位错位及右肩键 `R` 与 `Home` 撞码问题，新增内置 Switch Pro 自动识别 Profile（截图键映为 3DS `Home`）与自适应键名显示，并在设置页提供可关闭开关「修复华为 Switch Pro 手柄默认映射」（默认开启）；根 `hvigorfile.ts` 按 `assembleHap` / `assembleApp` 自动切换 `debug` 与 `default` 签名 | `docs(prd): 完善物理手柄非标准键兼容、单键独占绑定与 Switch Pro 修正开关（v1.0.19）` |
 
 ---
 
@@ -234,9 +235,10 @@ azahar-ohos/
 3. **虚拟手柄浮层**：
    - 采用半透明深色玻璃描边风格（Circle Pad 摇杆、十字键 D-Pad、彩色描边 A/B/X/Y、L/R/ZL/ZR、Start/Select/Home 及「模拟吹气（Blow）」胶囊快捷键）。
    - 支持调整按键不透明度、开启/关闭触感反馈（轻震动）、手动显示/隐藏虚拟浮层。
-4. **物理手柄支持**：
-   - 实查确认 Game Controller Kit C API（`libohgame_controller.z.so`）为 `@since 21`；工程采用运行时 `dlopen`/`dlsym` 仅加载 `@since 21` 符号，支持主流蓝牙/USB 手柄即连即用，API 20 机型优雅降级不崩溃且 `libentry.so` 保持 100% API 20 动态依赖兼容。
-   - 检测到手柄连接并有输入时，自动隐藏虚拟手柄浮层（支持在菜单手动重新打开）；提供基础键位映射界面。
+4. **物理手柄支持（`v1.0.19` 增强）**：
+   - 实查确认 Game Controller Kit C API（`libohgame_controller.z.so`）核心符号为 `@since 21`；工程采用运行时 `dlopen`/`dlsym` 动态加载 `@since 21` 基础接口与可选 `@since 26.0.1` 非标准按键监听（`OH_GamePad_ButtonNonstandard_*`、`GetVendor`），并辅以 ArkUI `KeyEvent` 兜底转发与去重机制，支持主流蓝牙/USB 手柄即连即用，API 20~25 机型优雅降级不崩溃且 `libentry.so` 保持 100% API 20 动态依赖兼容。
+   - 检测到手柄连接并有输入时，自动隐藏虚拟手柄浮层（支持在菜单手动重新打开）；提供 1 对 1 独占式键位映射界面（为同一 3DS 虚拟按键绑定新实体键时自动释放原实体键），支持同时通过 ArkUI `KeyEvent` 与原生状态捕获标准键、非标准键及模拟扳机。
+   - 针对当前鸿蒙系统下 Switch Pro（`0x057E:0x2009` / `Pro Controller`，含八位堂 Switch 模式）存在的默认键位错位及物理右肩键 `R` 与 `Home` 同报 `2313` 的系统层冲突，内置自动识别默认 Profile（未自定义映射时自动套用修正表，并将独立截图键映射为 3DS `Home`，UI 按键标签同步显示 Switch Pro 键名）；在设置页提供开关「修复华为 Switch Pro 手柄默认映射」（默认开启），供后续华为系统修复后手动关闭恢复标准映射。
 
 ### FR-05 游戏内侧边抽屉菜单与即时存档
 1. 提供不遮挡主要视角的快捷呼出按钮（及系统侧滑返回拦截打开抽屉，防误触直接退出丢进度）；菜单采用与 Android 版一致的**左侧滑出 Material 3 抽屉**（顶部展示游戏图标与标题，退出游戏前二次确认）。
@@ -249,7 +251,7 @@ azahar-ohos/
 采用与 Android 版一致的 Material 3 纯平 `surface` 背景、顶部返回栏、主题色分类小标题、纯平列表项（单选弹窗 + Switch 开关）与分割线版式，仅保留高频项并与游戏内菜单共用同一份持久化数据源：
 - **图形**：图形 API（Vulkan / OpenGL ES 3.2）、内部分辨率（1x / 2x）、运行速度限制开关（映射上游 `frame_limit` 100% / 0%）、启用 SPIR-V 着色器（默认开启）、禁用 SPIR-V 优化器（默认开启）、磁盘着色器缓存（默认开启）、异步着色器编译（仅对 Vulkan 生效）、显示性能浮层。
 - **音频**：启用音频（总开关，与游戏内静音状态双向同步）。
-- **操控与显示**：默认屏幕布局偏好（自动 / 竖屏上下 / 横屏并排 / 横屏单屏聚焦）、虚拟按键不透明度（25% ~ 90%）、触感反馈、连接手柄自动隐藏虚拟按键。
+- **操控与显示**：默认屏幕布局偏好（自动 / 竖屏上下 / 横屏并排 / 横屏单屏聚焦）、虚拟按键不透明度（25% ~ 90%）、触感反馈、连接手柄自动隐藏虚拟按键、修复华为 Switch Pro 手柄默认映射（默认开启，说明因按键冲突将截图键映射为 Home 键，后续系统修复后可关闭）。
 - **外观主题（`ThemeStore`）**：支持复用上游 `citra_colors.xml` 的 Material 3 多套主题色（默认经典蓝，可选绿、青、红、橙、紫、粉、灰）并自适应系统浅/深色模式。
 - **数据管理**：展示当前生效的数据存储目录（默认公共存储 **`我的手机/Download/素荣`**，降级至沙箱时支持一键重试启用公共目录）、目录概览（`sdmc/`、`nand/`、`states/` 与 `log/` 路径及文件/体积统计）、`.zip` 打包导出备份（默认命名 `surong_saves_YYYYMMDD_HHMMSS.zip`，经系统 `DocumentViewPicker.save()` 导出至用户自选公共目录，无需新增权限）、清空本地游戏库索引（二次确认，同步释放持久化 URI 授权并清理图标缓存，不删用户原文件）。
 - **关于与合规（`AboutPage`）**：采用居中图标 + 分割线条目排版；动态读取应用版本号、纯离线单机合规说明（无网络权限，不收集/存储/上传个人信息；隐私政策统一使用华为 AGC 上架流程提供的标准托管隐私声明，应用内不重复做首次启动弹窗）、非官方移植声明（明确标注「素荣（`com.hachi.surong`）」与上游 Azahar 官方团队无隶属关系）、开源许可声明（明确基于 Azahar `2127.1.1` 与 GPLv3+ 协议）、核心开源依赖致谢，并提供「查看代码」按钮通过系统 `openLink` 交由系统浏览器访问衍生项目源码仓库（`https://github.com/hrzhu/Azahar-ohos`，应用自身不申请网络权限）。
