@@ -121,10 +121,12 @@ public:
     /// Returns resolved paths for userDir, sdmcDir, nandDir, statesDir, and logDir.
     SaveDirectories GetSaveDirectories() const;
 
-    /// Scans <filesDir>/roms for any .3ds/.cci/.cxi/.3dsx file or falls back to test.3dsx.
+    /// Scans <filesDir>/roms for any .3ds/.cci/.zcci/.cxi/.zcxi/.3dsx/.z3dsx file or falls back to
+    /// test.3dsx.
     std::string ResolveDefaultRomPath() const;
 
-    /// Lists all .3ds/.cci/.cxi/.3dsx files (case-insensitive) under <filesDir>/roms.
+    /// Lists all .3ds/.cci/.zcci/.cxi/.zcxi/.3dsx/.z3dsx files (case-insensitive) under
+    /// <filesDir>/roms.
     std::vector<std::string> ListRomFiles() const;
 
     /// XComponent surface lifecycle hooks (from XComponentController)

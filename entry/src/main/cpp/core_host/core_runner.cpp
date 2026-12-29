@@ -120,7 +120,8 @@ const char* CoreResultToMessage(Core::System::ResultStatus status) {
     case Core::System::ResultStatus::Success:
         return "Success";
     case Core::System::ResultStatus::ErrorGetLoader:
-        return "无法识别 ROM 加载器（请确认为合法未加密 .3ds / .cci / .cxi / .3dsx 文件）";
+        return "无法识别 ROM 加载器（请确认为合法未加密 .3ds / .cci / .zcci / .cxi / .zcxi / "
+               ".3dsx / .z3dsx 文件）";
     case Core::System::ResultStatus::ErrorLoader_ErrorEncrypted:
         return "不支持已加密的 ROM（ErrorEncrypted），请导入合法解密后的文件";
     case Core::System::ResultStatus::ErrorLoader_ErrorInvalidFormat:

@@ -15,6 +15,7 @@
 #include <fmt/format.h>
 #include <hilog/log.h>
 
+#include "common/file_derived.h"
 #include "common/file_util.h"
 #include "common/string_util.h"
 #include "common/swap.h"
@@ -211,19 +212,23 @@ std::vector<uint8_t> DecodeSmdhIconRgba8888(const Loader::SMDH& smdh) {
     return rgba;
 }
 
-std::string ResolveFormatLabel(Loader::FileType type, const std::string& display_name) {
+std::string ResolveFormatLabel(Loader::FileType type, const std::string& display_name,
+                               bool is_z3ds_compressed) {
     const std::string ext = LowerExtension(display_name);
     switch (type) {
     case Loader::FileType::THREEDSX:
-        return "3DSX";
+        return (is_z3ds_compressed || ext == ".z3dsx") ? "Z3DSX" : "3DSX";
     case Loader::FileType::CXI:
-        return "CXI";
+        return (is_z3ds_compressed || ext == ".zcxi") ? "ZCXI" : "CXI";
     case Loader::FileType::CCI:
+        if (is_z3ds_compressed || ext == ".zcci") {
+            return "ZCCI";
+        }
         return (ext == ".3ds") ? "3DS" : "CCI";
     case Loader::FileType::ELF:
         return "ELF";
     case Loader::FileType::CIA:
-        return "CIA";
+        return (is_z3ds_compressed || ext == ".zcia") ? "ZCIA" : "CIA";
     default:
         if (!ext.empty() && ext.size() > 1) {
             std::string upper = ext.substr(1);
@@ -262,25 +267,31 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
         }
 
         const std::string ext = LowerExtension(display_name);
+        const bool is_z3ds = FileUtil::Z3DSReadIOFile::IsZ3DSIOFile(&file);
         Loader::FileType type = Loader::IdentifyFile(file);
         const Loader::FileType ext_type = Loader::GuessFromExtension(ext);
         if (type == Loader::FileType::Unknown) {
-            if (ext_type == Loader::FileType::CIA || ext == ".zcia" || ext == ".bcia") {
+            const bool is_z3ds_cia =
+                is_z3ds && FileUtil::Z3DSReadIOFile::GetUnderlyingFileMagic(&file) ==
+                               FileUtil::MakeMagic('C', 'I', 'A', '\0');
+            if (ext_type == Loader::FileType::CIA || ext == ".zcia" || ext == ".bcia" ||
+                is_z3ds_cia) {
                 meta.ok = false;
                 meta.error_code = LaunchErrorCode::UnsupportedFormat;
                 meta.error_message = ".cia 为安装包，需要先安装后才能运行";
-                meta.format = "CIA";
+                meta.format = is_z3ds ? "ZCIA" : "CIA";
                 return meta;
             }
             meta.ok = false;
             meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
             meta.error_message =
-                "无法识别 ROM 头部魔数或文件已损坏（仅支持未加密 .3ds / .cci / .cxi / .3dsx）";
-            meta.format = ResolveFormatLabel(ext_type, display_name);
+                "无法识别 ROM 头部魔数或文件已损坏（仅支持未加密 .3ds / .cci / .zcci / .cxi / "
+                ".zcxi / .3dsx / .z3dsx）";
+            meta.format = ResolveFormatLabel(ext_type, display_name, is_z3ds);
             return meta;
         }
 
-        meta.format = ResolveFormatLabel(type, display_name);
+        meta.format = ResolveFormatLabel(type, display_name, is_z3ds);
 
         if (type == Loader::FileType::THREEDSX) {
             uint32_t raw_magic = 0;
@@ -290,7 +301,7 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
                 meta.error_message = "读取 .3dsx 头部失败，文件可能已损坏";
                 return meta;
             }
-            // Validate uncompressed 3DSX header & segment bounds
+            // Validate 3DSX header & segment bounds (both plain .3dsx and Z3DS-compressed .z3dsx)
             if (raw_magic == FileUtil::MakeMagic('3', 'D', 'S', 'X')) {
                 Raw3dsxHeader hdr{};
                 if (!file.Seek(0, SEEK_SET) ||
@@ -310,6 +321,30 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
                     meta.error_message = ".3dsx 文件不完整（段大小超出文件总长度）";
+                    return meta;
+                }
+            } else if (is_z3ds) {
+                auto z3ds_file = std::make_unique<FileUtil::Z3DSReadIOFile>(file.OpenCopy());
+                Raw3dsxHeader hdr{};
+                if (!z3ds_file->IsGood() ||
+                    z3ds_file->ReadAtBytes(&hdr, sizeof(hdr), 0) != sizeof(hdr) ||
+                    hdr.magic != FileUtil::MakeMagic('3', 'D', 'S', 'X') ||
+                    hdr.header_size < 32 || hdr.bss_size > hdr.data_seg_size) {
+                    meta.ok = false;
+                    meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
+                    meta.error_message = ".z3dsx 压缩数据或 3DSX 头部已损坏";
+                    return meta;
+                }
+                const uint64_t uncompressed_size = z3ds_file->GetSize();
+                const uint64_t min_payload =
+                    static_cast<uint64_t>(hdr.header_size) +
+                    static_cast<uint64_t>(hdr.code_seg_size) +
+                    static_cast<uint64_t>(hdr.rodata_seg_size) +
+                    static_cast<uint64_t>(hdr.data_seg_size - hdr.bss_size);
+                if (min_payload > uncompressed_size) {
+                    meta.ok = false;
+                    meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
+                    meta.error_message = ".z3dsx 文件不完整（段大小超出解压后总长度）";
                     return meta;
                 }
             }
@@ -354,7 +389,8 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
                 meta.ok = false;
                 meta.error_code = LaunchErrorCode::EncryptedRom;
                 meta.error_message =
-                    "不支持已加密的 ROM（ErrorEncrypted），请导入合法解密后的 .3ds / .cci / .cxi 文件";
+                    "不支持已加密的 ROM（ErrorEncrypted），请导入合法解密后的 .3ds / .cci / "
+                    ".zcci / .cxi / .zcxi 文件";
                 return meta;
             }
             if (load_res != Loader::ResultStatus::Success) {
@@ -387,7 +423,8 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::EncryptedRom;
                     meta.error_message =
-                        "不支持已加密的 ROM（ExeFS 已加密），请导入合法解密后的 .3ds / .cci / .cxi 文件";
+                        "不支持已加密的 ROM（ExeFS 已加密），请导入合法解密后的 .3ds / .cci / "
+                        ".zcci / .cxi / .zcxi 文件";
                     return meta;
                 }
                 if (icon_res == Loader::ResultStatus::Success && Loader::IsValidSMDH(smdh_buf)) {
@@ -431,7 +468,9 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
 
         meta.ok = false;
         meta.error_code = LaunchErrorCode::UnsupportedFormat;
-        meta.error_message = "不支持的 ROM 文件类型（仅支持未加密 .3ds / .cci / .cxi / .3dsx）";
+        meta.error_message =
+            "不支持的 ROM 文件类型（仅支持未加密 .3ds / .cci / .zcci / .cxi / .zcxi / .3dsx / "
+            ".z3dsx）";
         return meta;
     } catch (const std::exception& ex) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
@@ -453,7 +492,8 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
 
 bool IsSupportedRomExtension(const std::string& file_name) {
     const std::string ext = LowerExtension(file_name);
-    return ext == ".3ds" || ext == ".cci" || ext == ".cxi" || ext == ".3dsx";
+    return ext == ".3ds" || ext == ".cci" || ext == ".zcci" || ext == ".cxi" || ext == ".zcxi" ||
+           ext == ".3dsx" || ext == ".z3dsx";
 }
 
 std::string SanitizeRomFileName(const std::string& raw_name) {

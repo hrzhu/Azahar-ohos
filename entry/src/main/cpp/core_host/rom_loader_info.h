@@ -45,7 +45,8 @@ struct RomMetadata {
     std::vector<uint8_t> icon_rgba; // 48x48 RGBA_8888 (9216 bytes) when SMDH icon exists; empty otherwise
 };
 
-/// Returns true if filename carries one of the v1.0 supported extensions (.3ds/.cci/.cxi/.3dsx).
+/// Returns true if filename carries one of the supported ROM extensions
+/// (.3ds/.cci/.zcci/.cxi/.zcxi/.3dsx/.z3dsx).
 bool IsSupportedRomExtension(const std::string& file_name);
 
 /// Strips directory separators / control chars so a filename is safe inside fd://<fd>/<name>.
