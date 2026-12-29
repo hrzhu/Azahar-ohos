@@ -433,11 +433,11 @@ export function getLaunchErrorMessage(code: number, rawMessage?: string): string
     case LaunchErrorCodeValue.CORRUPTED_OR_INVALID_FORMAT:
       return detail.length > 0
         ? `文件损坏或格式无效：${detail}`
-        : '文件已损坏或格式无效，请确认是否为合法未加密的 .3ds / .cci / .cxi / .3dsx 或 .cia 文件。';
+        : '文件已损坏或格式无效，请确认是否为合法未加密的 .3ds / .cci / .zcci / .cxi / .zcxi / .3dsx / .z3dsx 或 .cia 文件。';
     case LaunchErrorCodeValue.UNSUPPORTED_FORMAT:
       return detail.length > 0
         ? `暂不支持直接运行该文件：${detail}`
-        : '暂不支持该文件格式，请导入未加密的 .3ds / .cci / .cxi / .3dsx 或 .cia 文件。';
+        : '暂不支持该文件格式，请导入未加密的 .3ds / .cci / .zcci / .cxi / .zcxi / .3dsx / .z3dsx 或 .cia 文件。';
     case LaunchErrorCodeValue.INVALID_FD:
     case LaunchErrorCodeValue.FILE_NOT_FOUND:
       return '无法打开原 ROM 文件，可能已被移动、删除或临时授权已失效。可尝试「重新定位」或「移除记录」。';

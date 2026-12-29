@@ -3,7 +3,7 @@
 
 import { fileUri } from '@kit.CoreFileKit';
 
-const SUPPORTED_EXTENSIONS: string[] = ['.3ds', '.cci', '.cxi', '.3dsx'];
+const SUPPORTED_EXTENSIONS: string[] = ['.3ds', '.cci', '.zcci', '.cxi', '.zcxi', '.3dsx', '.z3dsx'];
 const CIA_EXTENSIONS: string[] = ['.cia', '.zcia', '.bcia'];
 
 export function formatFileSize(bytes: number): string {

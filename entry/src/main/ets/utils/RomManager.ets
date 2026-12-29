@@ -287,12 +287,12 @@ export async function pickRomUris(
     options.maxSelectNumber = multiSelect ? 50 : 1;
     options.fileSuffixFilters = includeCia
       ? [
-        '3DS 应用与安装包|.3ds,.cci,.cxi,.3dsx,.cia,.zcia,.bcia',
+        '3DS 应用与安装包|.3ds,.cci,.zcci,.cxi,.zcxi,.3dsx,.z3dsx,.cia,.zcia,.bcia',
         '3DS 安装包|.cia,.zcia,.bcia',
         '所有文件 (*.*)|.*',
       ]
       : [
-        '3DS ROM|.3ds,.cci,.cxi,.3dsx',
+        '3DS ROM|.3ds,.cci,.zcci,.cxi,.zcxi,.3dsx,.z3dsx',
         '所有文件 (*.*)|.*',
       ];
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);

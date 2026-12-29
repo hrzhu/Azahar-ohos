@@ -967,7 +967,7 @@ struct Index {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.p().onSurface)
 
-            Text('请点击右下角「+」按钮选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件直接读取，或选择 .cia 安装包（支持游戏本体、更新与 DLC）安装至内置虚拟 SD 卡。')
+            Text('请点击右下角「+」按钮选择本地未加密的 .3ds、.cci、.zcci、.cxi、.zcxi、.3dsx、.z3dsx 文件直接读取，或选择 .cia 安装包（支持游戏本体、更新与 DLC）安装至内置虚拟 SD 卡。')
               .fontSize(14)
               .lineHeight(21)
               .fontColor(this.p().onSurfaceVariant)

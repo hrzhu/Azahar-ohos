@@ -127,7 +127,7 @@ export struct HomeOptionsView {
           this.optionCardBuilder({
             icon: $r('app.media.ic_add'),
             title: this.isImporting ? '正在处理应用...' : '添加应用',
-            description: '选择本地未加密的 .3ds、.cci、.cxi、.3dsx 文件加入列表，或选择 .cia 安装包安装',
+            description: '选择本地未加密的 .3ds、.cci、.zcci、.cxi、.zcxi、.3dsx、.z3dsx 文件加入列表，或选择 .cia 安装包安装',
             detail: this.gameCount > 0 ? `当前已索引 ${this.gameCount} 款应用` : 'ROM 按原位置直读；.cia 安装至虚拟 SD 卡',
             enabled: !this.isImporting,
             onTap: () => {
