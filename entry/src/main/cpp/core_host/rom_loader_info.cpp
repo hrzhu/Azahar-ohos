@@ -46,6 +46,47 @@ struct Raw3dsxHeader {
 };
 #pragma pack(pop)
 
+// New 3DS FCRAM cap (128 MiB): guards against malformed/forged 3DSX/Z3DSX headers causing
+// oversized allocations or 32-bit page-alignment overflow in Load3DSXFile.
+constexpr uint64_t kMax3dsxProgramImageBytes = 128ULL * 1024ULL * 1024ULL;
+
+bool Validate3dsxHeader(const Raw3dsxHeader& hdr, uint64_t total_size, bool is_compressed,
+                        std::string& out_error) {
+    const char* ext_label = is_compressed ? ".z3dsx" : ".3dsx";
+    if (hdr.magic != FileUtil::MakeMagic('3', 'D', 'S', 'X') || hdr.header_size < 32 ||
+        hdr.bss_size > hdr.data_seg_size) {
+        out_error = std::string(ext_label) +
+                    (is_compressed ? " 压缩数据或 3DSX 头部已损坏" : " 头部结构损坏或字段越界");
+        return false;
+    }
+
+    auto align_page = [](uint32_t seg_size) -> uint64_t {
+        return (static_cast<uint64_t>(seg_size) + 0xFFFULL) & ~0xFFFULL;
+    };
+    const uint64_t aligned_code = align_page(hdr.code_seg_size);
+    const uint64_t aligned_rodata = align_page(hdr.rodata_seg_size);
+    const uint64_t aligned_data = align_page(hdr.data_seg_size);
+    if (aligned_code > 0xFFFFF000ULL || aligned_rodata > 0xFFFFF000ULL ||
+        aligned_data > 0xFFFFF000ULL ||
+        aligned_code + aligned_rodata + aligned_data > kMax3dsxProgramImageBytes) {
+        out_error = std::string(ext_label) + " 段大小异常（超出 3DS 内存上限），文件可能已损坏";
+        return false;
+    }
+
+    const uint64_t min_payload =
+        static_cast<uint64_t>(hdr.header_size) +
+        static_cast<uint64_t>(hdr.code_seg_size) +
+        static_cast<uint64_t>(hdr.rodata_seg_size) +
+        static_cast<uint64_t>(hdr.data_seg_size - hdr.bss_size);
+    if (min_payload > total_size) {
+        out_error = std::string(ext_label) +
+                    (is_compressed ? " 文件不完整（段大小超出解压后总长度）"
+                                   : " 文件不完整（段大小超出文件总长度）");
+        return false;
+    }
+    return true;
+}
+
 std::string LowerExtension(const std::string& file_name) {
     const auto dot = file_name.rfind('.');
     if (dot == std::string::npos) {
@@ -304,47 +345,35 @@ RomMetadata InspectRomInternal(const std::string& source_uri, const std::string&
             // Validate 3DSX header & segment bounds (both plain .3dsx and Z3DS-compressed .z3dsx)
             if (raw_magic == FileUtil::MakeMagic('3', 'D', 'S', 'X')) {
                 Raw3dsxHeader hdr{};
-                if (!file.Seek(0, SEEK_SET) ||
-                    file.ReadBytes(&hdr, sizeof(hdr)) != sizeof(hdr) || hdr.header_size < 32 ||
-                    hdr.bss_size > hdr.data_seg_size) {
+                if (!file.Seek(0, SEEK_SET) || file.ReadBytes(&hdr, sizeof(hdr)) != sizeof(hdr)) {
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
                     meta.error_message = ".3dsx 头部结构损坏或字段越界";
                     return meta;
                 }
-                const uint64_t min_payload =
-                    static_cast<uint64_t>(hdr.header_size) +
-                    static_cast<uint64_t>(hdr.code_seg_size) +
-                    static_cast<uint64_t>(hdr.rodata_seg_size) +
-                    static_cast<uint64_t>(hdr.data_seg_size - hdr.bss_size);
-                if (min_payload > meta.file_size) {
+                std::string hdr_err;
+                if (!Validate3dsxHeader(hdr, meta.file_size, /*is_compressed=*/false, hdr_err)) {
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
-                    meta.error_message = ".3dsx 文件不完整（段大小超出文件总长度）";
+                    meta.error_message = std::move(hdr_err);
                     return meta;
                 }
             } else if (is_z3ds) {
                 auto z3ds_file = std::make_unique<FileUtil::Z3DSReadIOFile>(file.OpenCopy());
                 Raw3dsxHeader hdr{};
                 if (!z3ds_file->IsGood() ||
-                    z3ds_file->ReadAtBytes(&hdr, sizeof(hdr), 0) != sizeof(hdr) ||
-                    hdr.magic != FileUtil::MakeMagic('3', 'D', 'S', 'X') ||
-                    hdr.header_size < 32 || hdr.bss_size > hdr.data_seg_size) {
+                    z3ds_file->ReadAtBytes(&hdr, sizeof(hdr), 0) != sizeof(hdr)) {
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
                     meta.error_message = ".z3dsx 压缩数据或 3DSX 头部已损坏";
                     return meta;
                 }
-                const uint64_t uncompressed_size = z3ds_file->GetSize();
-                const uint64_t min_payload =
-                    static_cast<uint64_t>(hdr.header_size) +
-                    static_cast<uint64_t>(hdr.code_seg_size) +
-                    static_cast<uint64_t>(hdr.rodata_seg_size) +
-                    static_cast<uint64_t>(hdr.data_seg_size - hdr.bss_size);
-                if (min_payload > uncompressed_size) {
+                std::string hdr_err;
+                if (!Validate3dsxHeader(hdr, z3ds_file->GetSize(), /*is_compressed=*/true,
+                                        hdr_err)) {
                     meta.ok = false;
                     meta.error_code = LaunchErrorCode::CorruptedOrInvalidFormat;
-                    meta.error_message = ".z3dsx 文件不完整（段大小超出解压后总长度）";
+                    meta.error_message = std::move(hdr_err);
                     return meta;
                 }
             }
