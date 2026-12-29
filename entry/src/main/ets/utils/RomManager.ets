@@ -15,6 +15,8 @@ import {
 import {
   extractFileNameFromUri,
   hashStringId,
+  isCiaFileName,
+  isSupportedRomFileName,
   normalizeFormatBadge,
   stripFileExtension
 } from './RomFormatUtil';
@@ -312,6 +314,16 @@ export async function inspectAndBuildGameEntry(
   preferredId?: string
 ): Promise<InspectRomResult> {
   const fileName: string = extractFileNameFromUri(uri);
+  if (!isSandbox && !isSupportedRomFileName(fileName)) {
+    const unsupportedMsg: string = isCiaFileName(fileName)
+      ? '.cia / .zcia / .bcia 为安装包，请通过「+」按钮直接安装，不可作为普通 ROM 导入或重新定位。'
+      : getLaunchErrorMessage(LaunchErrorCodeValue.UNSUPPORTED_FORMAT);
+    return {
+      entry: null,
+      errorCode: LaunchErrorCodeValue.UNSUPPORTED_FORMAT,
+      errorMessage: unsupportedMsg,
+    };
+  }
   let file: fs.File | null = null;
   let meta: RomMetadata | null = null;
 
