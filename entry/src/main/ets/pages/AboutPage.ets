@@ -34,7 +34,7 @@ const OPEN_SOURCE_CREDITS: CreditItem[] = [
 @Entry
 @Component
 struct AboutPage {
-  @State versionName: string = '1.0.0';
+  @State versionName: string = '1.0.1';
   @State versionCode: number = 0;
   @State topAvoidVp: number = 0;
   @State bottomAvoidVp: number = 0;
@@ -128,7 +128,7 @@ struct AboutPage {
       }
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'getBundleInfoForSelfSync failed: %{public}s', JSON.stringify(err));
-      this.versionName = '1.0.0';
+      this.versionName = '1.0.1';
       this.versionCode = 0;
     }
   }

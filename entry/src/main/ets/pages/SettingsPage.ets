@@ -133,7 +133,7 @@ struct SettingsPage {
   @State isExporting: boolean = false;
   @State isClearingLibrary: boolean = false;
   @State libraryEntryCount: number = 0;
-  @State appVersionLabel: string = 'v1.0.0';
+  @State appVersionLabel: string = 'v1.0.1';
   @State activeDialog: SettingsDialogType = '';
 
   @State topAvoidVp: number = 0;
@@ -257,7 +257,7 @@ struct SettingsPage {
         this.appVersionLabel = `v${info.versionName}`;
       }
     } catch {
-      this.appVersionLabel = 'v1.0.0';
+      this.appVersionLabel = 'v1.0.1';
     }
   }
 
