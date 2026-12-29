@@ -11,6 +11,7 @@ import {
   ResolutionFactorValue,
   ScreenLayoutModeValue
 } from '../utils/NativeContract';
+import { EmulatedRegionValue, sanitizeRegionValue } from '../utils/SystemConfigCatalog';
 
 const DOMAIN = 0xD001;
 const TAG = 'AzaharControlPrefs';
@@ -28,6 +29,9 @@ export interface SavedGamepadBinding {
 }
 
 export interface ControlPreferences {
+  // System settings (country & language live in 3DS NAND Service::CFG directly)
+  regionValue: number;
+  applyRegionFreePatch: boolean;
   // Graphics settings
   graphicsBackend: number;
   resolutionFactor: number;
@@ -87,6 +91,8 @@ function sanitizeResolutionFactor(value: number): number {
 
 function createDefaultPreferences(): ControlPreferences {
   return {
+    regionValue: EmulatedRegionValue.AUTO_SELECT,
+    applyRegionFreePatch: true,
     graphicsBackend: GraphicsBackendValue.VULKAN,
     resolutionFactor: ResolutionFactorValue.NATIVE_1X,
     frameLimitEnabled: true,
@@ -131,6 +137,10 @@ function sanitizePreferences(raw: Partial<ControlPreferences>): ControlPreferenc
   }
 
   return {
+    regionValue: typeof raw.regionValue === 'number'
+      ? sanitizeRegionValue(raw.regionValue)
+      : def.regionValue,
+    applyRegionFreePatch: raw.applyRegionFreePatch !== false,
     graphicsBackend: typeof raw.graphicsBackend === 'number'
       ? sanitizeGraphicsBackend(raw.graphicsBackend)
       : def.graphicsBackend,
@@ -207,6 +217,8 @@ export class ControlPreferencesStore {
 
   getSnapshot(): ControlPreferences {
     return {
+      regionValue: this.config.regionValue,
+      applyRegionFreePatch: this.config.applyRegionFreePatch,
       graphicsBackend: this.config.graphicsBackend,
       resolutionFactor: this.config.resolutionFactor,
       frameLimitEnabled: this.config.frameLimitEnabled,
@@ -238,6 +250,18 @@ export class ControlPreferencesStore {
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'Failed to persist control preferences: %{public}s', JSON.stringify(err));
     }
+  }
+
+  async setRegionValue(region: number): Promise<ControlPreferences> {
+    this.config.regionValue = sanitizeRegionValue(region);
+    await this.persist();
+    return this.getSnapshot();
+  }
+
+  async setApplyRegionFreePatch(enabled: boolean): Promise<ControlPreferences> {
+    this.config.applyRegionFreePatch = enabled;
+    await this.persist();
+    return this.getSnapshot();
   }
 
   async setGraphicsBackend(backend: number): Promise<ControlPreferences> {
@@ -365,6 +389,8 @@ export class ControlPreferencesStore {
    */
   replayAllCorePreferencesToNative(applyBackend: boolean = true): void {
     try {
+      azaharNapi.setRegionValue(this.config.regionValue);
+      azaharNapi.setApplyRegionFreePatch(this.config.applyRegionFreePatch);
       if (applyBackend) {
         azaharNapi.setGraphicsBackend(this.config.graphicsBackend);
       }
@@ -376,7 +402,9 @@ export class ControlPreferencesStore {
       azaharNapi.setAsyncShaderCompilation(this.config.asyncShaderCompilation);
       azaharNapi.setAudioMuted(!this.config.audioEnabled);
       hilog.info(DOMAIN, TAG,
-        'Replayed core prefs: backend=%{public}d res=%{public}dx frameLimit=%{public}s asyncShader=%{public}s audio=%{public}s',
+        'Replayed core prefs: region=%{public}d regionFree=%{public}s backend=%{public}d res=%{public}dx frameLimit=%{public}s asyncShader=%{public}s audio=%{public}s',
+        this.config.regionValue,
+        String(this.config.applyRegionFreePatch),
         this.config.graphicsBackend,
         this.config.resolutionFactor,
         String(this.config.frameLimitEnabled),

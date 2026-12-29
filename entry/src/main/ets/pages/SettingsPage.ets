@@ -34,6 +34,18 @@ import {
   ScreenLayoutModeValue,
   isAsyncShaderEffective
 } from '../utils/NativeContract';
+import {
+  DEFAULT_SYSTEM_COUNTRY_CODE,
+  DEFAULT_SYSTEM_LANGUAGE_CODE,
+  EmulatedRegionValue,
+  SYSTEM_LANGUAGE_OPTIONS,
+  SYSTEM_REGION_OPTIONS,
+  SystemOptionItem,
+  filterSystemCountries,
+  getSystemCountryLabel,
+  getSystemLanguageLabel,
+  getSystemRegionLabel
+} from '../utils/SystemConfigCatalog';
 import { formatFileSize } from '../utils/RomFormatUtil';
 import { tryRevokeReadPermission } from '../utils/RomManager';
 import {
@@ -54,7 +66,7 @@ import {
 const DOMAIN = 0xD001;
 const TAG = 'AzaharSettingsUI';
 
-type SettingsDialogType = '' | 'backend' | 'resolution' | 'layout' | 'theme';
+type SettingsDialogType = '' | 'region' | 'country' | 'language' | 'backend' | 'resolution' | 'layout' | 'theme';
 
 interface RadioOption {
   key: string;
@@ -86,6 +98,12 @@ interface SwitchRowParams {
 @Entry
 @Component
 struct SettingsPage {
+  @State regionValue: number = EmulatedRegionValue.AUTO_SELECT;
+  @State applyRegionFreePatch: boolean = true;
+  @State systemCountryCode: number = DEFAULT_SYSTEM_COUNTRY_CODE;
+  @State systemLanguage: number = DEFAULT_SYSTEM_LANGUAGE_CODE;
+  @State countrySearchQuery: string = '';
+
   @State graphicsBackend: number = GraphicsBackendValue.VULKAN;
   @State resolutionFactor: number = ResolutionFactorValue.NATIVE_1X;
   @State frameLimitEnabled: boolean = true;
@@ -162,10 +180,15 @@ struct SettingsPage {
 
   onBackPress(): boolean {
     if (this.activeDialog.length > 0) {
-      this.activeDialog = '';
+      this.closeDialog();
       return true;
     }
     return false;
+  }
+
+  private closeDialog(): void {
+    this.activeDialog = '';
+    this.countrySearchQuery = '';
   }
 
   private getAbilityContext(): common.UIAbilityContext | null {
@@ -253,6 +276,8 @@ struct SettingsPage {
 
   private syncFromStores(): void {
     const prefs: ControlPreferences = this.controlStore.getSnapshot();
+    this.regionValue = prefs.regionValue;
+    this.applyRegionFreePatch = prefs.applyRegionFreePatch;
     this.graphicsBackend = prefs.graphicsBackend;
     this.resolutionFactor = prefs.resolutionFactor;
     this.frameLimitEnabled = prefs.frameLimitEnabled;
@@ -270,6 +295,116 @@ struct SettingsPage {
     this.autoHidePadOnGamepad = prefs.autoHidePadOnGamepad;
     this.switchProFixEnabled = prefs.switchProFixEnabled;
     this.libraryEntryCount = this.libraryStore.getEntriesSnapshot().length;
+    this.refreshSystemConfigFromNative();
+  }
+
+  private refreshSystemConfigFromNative(): void {
+    try {
+      this.systemCountryCode = azaharNapi.getSystemCountryCode();
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'getSystemCountryCode failed: %{public}s', JSON.stringify(err));
+    }
+    try {
+      this.systemLanguage = azaharNapi.getSystemLanguage();
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'getSystemLanguage failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private checkCountryCompatibility(region: number): void {
+    try {
+      const flags: number = azaharNapi.getCountryCompatibility(region);
+      if (flags === 0) {
+        return;
+      }
+      let message: string = '';
+      if ((flags & 1) !== 0) {
+        message += `当前所选国家/地区（${getSystemCountryLabel(this.systemCountryCode)}）与模拟区域（${getSystemRegionLabel(region)}）不匹配，部分游戏可能会拒绝运行或出现地区异常。`;
+      }
+      if ((flags & 2) !== 0) {
+        if (message.length > 0) {
+          message += '\n\n';
+        }
+        message += '当前所选国家/地区与关联的 3DS 系统信息（SecureInfo_A）区域不匹配。';
+      }
+      if (message.length > 0) {
+        this.showInfoDialog('区域不匹配提示', message);
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'getCountryCompatibility failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private async handleSelectRegion(region: number): Promise<void> {
+    this.closeDialog();
+    if (this.regionValue === region) {
+      return;
+    }
+    this.regionValue = region;
+    try {
+      azaharNapi.setRegionValue(region);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setRegionValue failed: %{public}s', JSON.stringify(err));
+    }
+    await this.controlStore.setRegionValue(region);
+    this.showToast(`已设模拟区域为 ${getSystemRegionLabel(region)}（下次启动生效）`);
+    this.checkCountryCompatibility(region);
+  }
+
+  private async handleToggleApplyRegionFreePatch(enabled: boolean): Promise<void> {
+    if (this.applyRegionFreePatch === enabled) {
+      return;
+    }
+    this.applyRegionFreePatch = enabled;
+    try {
+      azaharNapi.setApplyRegionFreePatch(enabled);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setApplyRegionFreePatch failed: %{public}s', JSON.stringify(err));
+    }
+    await this.controlStore.setApplyRegionFreePatch(enabled);
+  }
+
+  private handleSelectCountry(countryCode: number): void {
+    this.closeDialog();
+    if (this.systemCountryCode === countryCode) {
+      return;
+    }
+    let ok: boolean = false;
+    try {
+      ok = azaharNapi.setSystemCountryCode(countryCode);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setSystemCountryCode failed: %{public}s', JSON.stringify(err));
+    }
+    if (!ok) {
+      this.showToast('保存国家/地区失败，请确认游戏已停止后重试');
+      this.refreshSystemConfigFromNative();
+      return;
+    }
+    this.systemCountryCode = countryCode;
+    this.refreshSaveOverview();
+    this.showToast(`已设国家/地区为 ${getSystemCountryLabel(countryCode)}（下次启动生效）`);
+    this.checkCountryCompatibility(this.regionValue);
+  }
+
+  private handleSelectLanguage(language: number): void {
+    this.closeDialog();
+    if (this.systemLanguage === language) {
+      return;
+    }
+    let ok: boolean = false;
+    try {
+      ok = azaharNapi.setSystemLanguage(language);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setSystemLanguage failed: %{public}s', JSON.stringify(err));
+    }
+    if (!ok) {
+      this.showToast('保存系统语言失败，请确认游戏已停止后重试');
+      this.refreshSystemConfigFromNative();
+      return;
+    }
+    this.systemLanguage = language;
+    this.refreshSaveOverview();
+    this.showToast(`已设系统语言为 ${getSystemLanguageLabel(language)}（下次启动生效）`);
   }
 
   private refreshSaveOverview(): void {
@@ -532,6 +667,7 @@ struct SettingsPage {
     this.isSwitchingStorage = true;
     try {
       const res: EnsurePublicDirResult = await ensurePublicDownloadDirectory(ctx, true);
+      this.refreshSystemConfigFromNative();
       this.refreshSaveOverview();
       if (res.ok) {
         this.showToast(`已切换至公共目录：${PUBLIC_DISPLAY_ROOT}`);
@@ -635,6 +771,12 @@ struct SettingsPage {
   }
 
   private getDialogTitle(): string {
+    if (this.activeDialog === 'region') {
+      return '模拟区域';
+    }
+    if (this.activeDialog === 'language') {
+      return '系统语言';
+    }
     if (this.activeDialog === 'backend') {
       return '图形 API';
     }
@@ -651,6 +793,22 @@ struct SettingsPage {
   }
 
   private getDialogOptions(): RadioOption[] {
+    if (this.activeDialog === 'region') {
+      const out: RadioOption[] = [];
+      for (let i: number = 0; i < SYSTEM_REGION_OPTIONS.length; i++) {
+        const opt: SystemOptionItem = SYSTEM_REGION_OPTIONS[i];
+        out.push({ key: String(opt.code), label: opt.label });
+      }
+      return out;
+    }
+    if (this.activeDialog === 'language') {
+      const out: RadioOption[] = [];
+      for (let i: number = 0; i < SYSTEM_LANGUAGE_OPTIONS.length; i++) {
+        const opt: SystemOptionItem = SYSTEM_LANGUAGE_OPTIONS[i];
+        out.push({ key: String(opt.code), label: opt.label });
+      }
+      return out;
+    }
     if (this.activeDialog === 'backend') {
       return [
         { key: String(GraphicsBackendValue.VULKAN), label: 'Vulkan（默认）' },
@@ -683,6 +841,12 @@ struct SettingsPage {
   }
 
   private getDialogSelectedKey(): string {
+    if (this.activeDialog === 'region') {
+      return String(this.regionValue);
+    }
+    if (this.activeDialog === 'language') {
+      return String(this.systemLanguage);
+    }
     if (this.activeDialog === 'backend') {
       return String(this.graphicsBackend);
     }
@@ -699,6 +863,14 @@ struct SettingsPage {
   }
 
   private handleDialogSelect(key: string): void {
+    if (this.activeDialog === 'region') {
+      this.handleSelectRegion(Number(key));
+      return;
+    }
+    if (this.activeDialog === 'language') {
+      this.handleSelectLanguage(Number(key));
+      return;
+    }
     if (this.activeDialog === 'backend') {
       this.handleSelectBackend(Number(key));
       return;
@@ -883,6 +1055,153 @@ struct SettingsPage {
   }
 
   @Builder
+  private countryPickerDialogOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#80000000')
+        .onClick(() => {
+          this.closeDialog();
+        })
+
+      Column({ space: 8 }) {
+        Text('国家/地区')
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().onSurface)
+          .width('100%')
+          .padding({ left: 24, right: 24, top: 22, bottom: 2 })
+
+        Column() {
+          Row({ space: 8 }) {
+            TextInput({
+              text: this.countrySearchQuery,
+              placeholder: '搜索国家或地区（如 中国 / 日本 / 美国）',
+            })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.p().onSurface)
+              .placeholderColor(this.p().onSurfaceVariant)
+              .backgroundColor(Color.Transparent)
+              .onChange((val: string) => {
+                this.countrySearchQuery = val;
+              })
+
+            if (this.countrySearchQuery.length > 0) {
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.ic_clear'))
+                  .width(18)
+                  .height(18)
+                  .fillColor(this.p().onSurfaceVariant)
+              }
+              .width(32)
+              .height(32)
+              .backgroundColor(Color.Transparent)
+              .accessibilityText('清除搜索')
+              .onClick(() => {
+                this.countrySearchQuery = '';
+              })
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 10 })
+          .borderRadius(20)
+          .backgroundColor(this.p().surfaceVariant)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20 })
+
+        if (filterSystemCountries(this.countrySearchQuery).length === 0) {
+          Column() {
+            Text('未找到匹配的国家/地区')
+              .fontSize(14)
+              .fontColor(this.p().onSurfaceVariant)
+          }
+          .width('100%')
+          .height(120)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+        } else {
+          List() {
+            ForEach(filterSystemCountries(this.countrySearchQuery), (opt: SystemOptionItem) => {
+              ListItem() {
+                Row({ space: 16 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    if (this.systemCountryCode === opt.code) {
+                      Stack()
+                        .width(10)
+                        .height(10)
+                        .borderRadius(5)
+                        .backgroundColor(this.p().primary)
+                    }
+                  }
+                  .width(20)
+                  .height(20)
+                  .borderRadius(10)
+                  .border({
+                    width: 2,
+                    color: this.systemCountryCode === opt.code
+                      ? this.p().primary
+                      : this.p().outline,
+                  })
+
+                  Text(opt.label)
+                    .fontSize(15)
+                    .fontColor(this.p().onSurface)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: 24, right: 24, top: 13, bottom: 13 })
+                .stateStyles({
+                  pressed: {
+                    .backgroundColor(this.p().surfacePressed)
+                  },
+                  normal: {
+                    .backgroundColor(Color.Transparent)
+                  }
+                })
+                .onClick(() => {
+                  this.handleSelectCountry(opt.code);
+                })
+              }
+            }, (opt: SystemOptionItem) => `country_${opt.code}`)
+          }
+          .width('100%')
+          .height(340)
+          .scrollBar(BarState.Auto)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+
+        Row() {
+          Blank()
+          Button('取消')
+            .type(ButtonType.Normal)
+            .backgroundColor(Color.Transparent)
+            .fontColor(this.p().primary)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.closeDialog();
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 2, bottom: 14 })
+      }
+      .width('86%')
+      .constraintSize({ maxWidth: 380 })
+      .borderRadius(28)
+      .backgroundColor(this.p().surfaceContainer)
+      .shadow({ radius: 24, color: '#40000000', offsetX: 0, offsetY: 8 })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
   private singleChoiceDialogOverlay() {
     Stack({ alignContent: Alignment.Center }) {
       Column()
@@ -1016,6 +1335,57 @@ struct SettingsPage {
 
         Scroll() {
           Column() {
+            // 0. System Section (Region, Region-Free Patch, Country, Language)
+            this.sectionHeaderBuilder({
+              title: '系统',
+              subtitle: '写入 3DS 模拟区域与 NAND 系统配置，下次启动游戏后生效',
+            })
+
+            this.valueRowBuilder({
+              title: '模拟区域',
+              description: '模拟 3DS 主机硬件发行区域；默认自动选择，按游戏与语言智能匹配',
+              valueText: getSystemRegionLabel(this.regionValue),
+              onTap: () => {
+                this.activeDialog = 'region';
+              },
+              isDanger: false,
+              busy: false,
+            })
+
+            this.switchRowBuilder({
+              title: '解除区域锁（应用全区补丁）',
+              description: '为已安装应用自动应用全区补丁，解除锁区限制（默认开启，下次启动生效）',
+              isOn: this.applyRegionFreePatch,
+              onChange: (checked: boolean) => {
+                this.handleToggleApplyRegionFreePatch(checked);
+              },
+            })
+
+            this.valueRowBuilder({
+              title: '国家/地区',
+              description: '写入 3DS 系统配置存档，影响游戏内地区特性与国旗标识',
+              valueText: getSystemCountryLabel(this.systemCountryCode),
+              onTap: () => {
+                this.countrySearchQuery = '';
+                this.activeDialog = 'country';
+              },
+              isDanger: false,
+              busy: false,
+            })
+
+            this.valueRowBuilder({
+              title: '系统语言',
+              description: '决定支持多语言的 3DS 游戏启动后默认显示的语言',
+              valueText: getSystemLanguageLabel(this.systemLanguage),
+              onTap: () => {
+                this.activeDialog = 'language';
+              },
+              isDanger: false,
+              busy: false,
+            })
+
+            Divider().color(this.p().outlineVariant).margin({ left: 16, right: 16 })
+
             // 1. Graphics Section
             this.sectionHeaderBuilder({
               title: '图形与渲染器',
@@ -1285,7 +1655,9 @@ struct SettingsPage {
       .height('100%')
       .backgroundColor(this.p().surface)
 
-      if (this.activeDialog.length > 0) {
+      if (this.activeDialog === 'country') {
+        this.countryPickerDialogOverlay()
+      } else if (this.activeDialog.length > 0) {
         this.singleChoiceDialogOverlay()
       }
     }
