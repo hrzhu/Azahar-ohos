@@ -42,6 +42,7 @@
 | 2026-12-27 | v1.0.18 | 主界面空状态与底栏精简：移除应用列表为空时与右下角 `+` FAB 冗余的居中「添加应用」按钮并精简提示文案；修复非全屏窗口下底栏叠加 `TYPE_NAVIGATION_INDICATOR` 导致的底部留白偏大问题，恢复 Material 3 80vp 对称留白 | `docs(prd): 移除空列表冗余按钮并修正底栏对称留白（v1.0.18）` |
 | 2026-12-28 | v1.0.19 | 物理手柄兼容性增强与自动签名切换：运行时动态接入 Game Controller Kit `@since 26.0.1` 非标准按键监听（`OH_GamePad_ButtonNonstandard_*`）及 ArkUI `KeyEvent` 兜底转发（API 20~25 无害降级），修复部分手柄键值（如 `2313`）丢键与映射无效问题；手柄自定义映射改为 1 对 1 独占绑定（重绑新实体键自动释放该 3DS 键原有绑定）并支持原生轮询捕获模拟扳机与非标准键；针对当前鸿蒙系统下 Switch Pro（`0x057E:0x2009`）默认键位错位及右肩键 `R` 与 `Home` 撞码问题，新增内置 Switch Pro 自动识别 Profile（截图键映为 3DS `Home`）与自适应键名显示，并在设置页提供可关闭开关「修复华为 Switch Pro 手柄默认映射」（默认开启）；根 `hvigorfile.ts` 按 `assembleHap` / `assembleApp` 自动切换 `debug` 与 `default` 签名 | `docs(prd): 完善物理手柄非标准键兼容、单键独占绑定与 Switch Pro 修正开关（v1.0.19）` |
 | 2026-12-29 | v1.0.20 | 新增 Z3DS 压缩 ROM 格式直读支持（`.zcci` / `.zcxi` / `.z3dsx`）：扩展 `third_party/azahar` 的 OHOS `fd://` 只读白名单与文件选择器过滤规则，复用上游 `Z3DSReadIOFile`（`zstd_seekable`）与独立逻辑偏移 `pread` 实现外置压缩 ROM 零整包拷贝导入、SMDH 元数据与图标解析、直读游玩、重定位及即时存档；在原生元数据层识别并区分显示 `ZCCI` / `ZCXI` / `Z3DSX` 格式标签，并补充 `.z3dsx` 解压头部边界校验；不引入应用内压缩/解压转码工具 | `docs(prd): 新增 .zcci/.zcxi/.z3dsx 压缩 ROM 直读支持规范（v1.0.20）` |
+| 2026-12-29 | v1.0.21 | 对齐 Android 端新增「系统」设置分组：新增**模拟区域（Region）**（默认「自动选择」，可选日/美/欧/澳/中/韩/台，透传至 `Settings::values.region_value`）、**解除区域锁（应用全区补丁）**开关（默认开启，透传至 `Settings::values.apply_region_free_patch`）、**国家/地区**（133 项，支持搜索与常用置顶）及**系统语言**（12 项）四项设置；其中国家/地区与系统语言直接读写 3DS NAND 配置存档（`Service::CFG::Module` -> `nand/.../sysdata/00010017/00000000/config`）以作为单一数据源并天然跟随公共/沙箱目录切换，区域与国家不匹配时弹出兼容提示 | `docs(prd): 新增系统区域、全区补丁、国家与语言设置规范（v1.0.21）` |
 
 ---
 
@@ -250,6 +251,11 @@ azahar-ohos/
 
 ### FR-06 设置页与关于页
 采用与 Android 版一致的 Material 3 纯平 `surface` 背景、顶部返回栏、主题色分类小标题、纯平列表项（单选弹窗 + Switch 开关）与分割线版式，仅保留高频项并与游戏内菜单共用同一份持久化数据源：
+- **系统（`v1.0.21` 新增，对齐 Android 个人资料设置）**：
+  - **模拟区域（Region）**：支持「自动选择（默认，`-1`）」及日本（JPN）、美国（USA）、欧洲（EUR）、澳大利亚（AUS）、中国（CHN）、韩国（KOR）、中国台湾（TWN），持久化于 `ControlPreferencesStore` 并在启动前同步至 `Settings::values.region_value`。
+  - **解除区域锁（应用全区补丁）**：默认开启，持久化于 `ControlPreferencesStore` 并同步至 `Settings::values.apply_region_free_patch`，自动为已安装应用的 SMDH 区域掩码打全区补丁。
+  - **国家/地区**：覆盖 3DS 全量 133 个合法国家/地区代码（默认美国 `49`），提供带搜索过滤与常用地区置顶的 Material 3 选择弹窗；直接通过 N-API 读写当前生效 `nand/` 下的 3DS 系统配置存档（`Service::CFG::Module`），与所选模拟区域或 `SecureInfo_A` 不匹配时弹出兼容提示，切换公共/沙箱存储目录后自动重新读取。
+  - **系统语言**：覆盖 3DS 全量 12 种系统语言（默认英语 `1`，含简体中文、繁体中文、日语等），直接通过 N-API 读写 `nand/` 系统配置存档（`Service::CFG::Module`），下次启动游戏生效。
 - **图形**：图形 API（Vulkan / OpenGL ES 3.2）、内部分辨率（1x / 2x）、运行速度限制开关（映射上游 `frame_limit` 100% / 0%）、启用 SPIR-V 着色器（默认开启）、禁用 SPIR-V 优化器（默认开启）、磁盘着色器缓存（默认开启）、异步着色器编译（仅对 Vulkan 生效）、显示性能浮层。
 - **音频**：启用音频（总开关，与游戏内静音状态双向同步）。
 - **操控与显示**：默认屏幕布局偏好（自动 / 竖屏上下 / 横屏并排 / 横屏单屏聚焦）、虚拟按键不透明度（25% ~ 90%）、触感反馈、连接手柄自动隐藏虚拟按键、修复华为 Switch Pro 手柄默认映射（默认开启，说明因按键冲突将截图键映射为 Home 键，后续系统修复后可关闭）。
