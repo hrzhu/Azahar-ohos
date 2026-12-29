@@ -168,6 +168,27 @@ public:
     void SetUseDiskShaderCache(bool enabled);
     bool GetUseDiskShaderCache() const;
 
+    /// 3DS emulated hardware region (-1 = Auto-Select, 0..6 = JPN/USA/EUR/AUS/CHN/KOR/TWN).
+    /// Applied by ApplyCoreSettings() at the next Start/Restart.
+    void SetRegionValue(int32_t region);
+    int32_t GetRegionValue() const;
+
+    /// Apply region-free SMDH patch to installed applications (default true).
+    /// Applied by ApplyCoreSettings() at the next Start/Restart.
+    void SetApplyRegionFreePatch(bool enabled);
+    bool GetApplyRegionFreePatch() const;
+
+    /// 3DS NAND System Config Savegame (Service::CFG) country & language accessors.
+    /// Read/write the active NANDDir directly (no cached CFG module) so directory switches stay
+    /// in sync. Mutations require an initialized environment and Idle state.
+    int32_t GetSystemLanguage() const;
+    bool SetSystemLanguage(int32_t language);
+    int32_t GetSystemCountryCode() const;
+    bool SetSystemCountryCode(int32_t country_code);
+    /// Returns mismatch bitmask: bit 0 = country invalid for `region`, bit 1 = invalid for
+    /// SecureInfo_A console region. Returns 0 when compatible or Auto-Select with no SecureInfo_A.
+    int32_t GetCountryCompatibility(int32_t region) const;
+
     /// Emulation lifecycle controls (thread-safe)
     bool Start(const std::string& rom_path);
     LaunchResult StartWithPath(const std::string& rom_path);
@@ -268,7 +289,7 @@ private:
 
     // Top-level lifecycle serialization lock (never acquired by EmulationThreadMain/PresentThread;
     // released while StartInternalLocked waits on boot_cv_ so UI callbacks never block on load).
-    std::mutex control_mutex_;
+    mutable std::mutex control_mutex_;
     std::condition_variable control_cv_;
     bool boot_in_progress_{false};
     std::atomic<bool> boot_in_progress_atomic_{false};
@@ -321,6 +342,8 @@ private:
     std::atomic<bool> spirv_shader_gen_{true};
     std::atomic<bool> disable_spirv_optimizer_{true};
     std::atomic<bool> use_disk_shader_cache_{true};
+    std::atomic<int32_t> region_value_{-1};
+    std::atomic<bool> apply_region_free_patch_{true};
     std::atomic<RunnerState> state_{RunnerState::Idle};
     std::atomic<bool> emu_thread_active_{false};
     std::atomic<bool> stop_requested_{false};

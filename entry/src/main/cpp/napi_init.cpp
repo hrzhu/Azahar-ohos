@@ -807,6 +807,108 @@ napi_value GetUseDiskShaderCache(napi_env env, napi_callback_info /*info*/) {
     return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetUseDiskShaderCache());
 }
 
+// setRegionValue(region: number): void  (-1 = Auto, 0..6 = JPN/USA/EUR/AUS/CHN/KOR/TWN)
+napi_value SetRegionValue(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setRegionValue requires region number (-1..6)");
+        return nullptr;
+    }
+    int32_t region = -1;
+    if (napi_get_value_int32(env, argv[0], &region) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "region must be a number");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetRegionValue(region);
+    return MakeUndefined(env);
+}
+
+// getRegionValue(): number
+napi_value GetRegionValue(napi_env env, napi_callback_info /*info*/) {
+    return MakeInt32(env, AzaharOhos::CoreRunner::GetInstance().GetRegionValue());
+}
+
+// setApplyRegionFreePatch(enabled: boolean): void
+napi_value SetApplyRegionFreePatch(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setApplyRegionFreePatch requires boolean argument");
+        return nullptr;
+    }
+    bool enabled = true;
+    if (napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "enabled must be a boolean");
+        return nullptr;
+    }
+    AzaharOhos::CoreRunner::GetInstance().SetApplyRegionFreePatch(enabled);
+    return MakeUndefined(env);
+}
+
+// getApplyRegionFreePatch(): boolean
+napi_value GetApplyRegionFreePatch(napi_env env, napi_callback_info /*info*/) {
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().GetApplyRegionFreePatch());
+}
+
+// getSystemLanguage(): number  (Service::CFG::SystemLanguage 0..11)
+napi_value GetSystemLanguage(napi_env env, napi_callback_info /*info*/) {
+    return MakeInt32(env, AzaharOhos::CoreRunner::GetInstance().GetSystemLanguage());
+}
+
+// setSystemLanguage(language: number): boolean
+napi_value SetSystemLanguage(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setSystemLanguage requires language number (0..11)");
+        return nullptr;
+    }
+    int32_t language = 1;
+    if (napi_get_value_int32(env, argv[0], &language) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "language must be a number");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().SetSystemLanguage(language));
+}
+
+// getSystemCountryCode(): number  (3DS country code 1..186)
+napi_value GetSystemCountryCode(napi_env env, napi_callback_info /*info*/) {
+    return MakeInt32(env, AzaharOhos::CoreRunner::GetInstance().GetSystemCountryCode());
+}
+
+// setSystemCountryCode(countryCode: number): boolean
+napi_value SetSystemCountryCode(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "setSystemCountryCode requires countryCode number");
+        return nullptr;
+    }
+    int32_t country_code = 49;
+    if (napi_get_value_int32(env, argv[0], &country_code) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "countryCode must be a number");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().SetSystemCountryCode(country_code));
+}
+
+// getCountryCompatibility(region: number): number
+napi_value GetCountryCompatibility(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, nullptr, "getCountryCompatibility requires region number");
+        return nullptr;
+    }
+    int32_t region = -1;
+    if (napi_get_value_int32(env, argv[0], &region) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "region must be a number");
+        return nullptr;
+    }
+    return MakeInt32(env, AzaharOhos::CoreRunner::GetInstance().GetCountryCompatibility(region));
+}
+
 // setAudioPaused(paused: boolean): void
 napi_value SetAudioPaused(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -1794,6 +1896,24 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setUseDiskShaderCache", nullptr, SetUseDiskShaderCache, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"getUseDiskShaderCache", nullptr, GetUseDiskShaderCache, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setRegionValue", nullptr, SetRegionValue, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"getRegionValue", nullptr, GetRegionValue, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setApplyRegionFreePatch", nullptr, SetApplyRegionFreePatch, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getApplyRegionFreePatch", nullptr, GetApplyRegionFreePatch, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getSystemLanguage", nullptr, GetSystemLanguage, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setSystemLanguage", nullptr, SetSystemLanguage, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"getSystemCountryCode", nullptr, GetSystemCountryCode, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"setSystemCountryCode", nullptr, SetSystemCountryCode, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"getCountryCompatibility", nullptr, GetCountryCompatibility, nullptr, nullptr, nullptr,
          napi_default, nullptr},
         {"setAudioPaused", nullptr, SetAudioPaused, nullptr, nullptr, nullptr, napi_default,
          nullptr},

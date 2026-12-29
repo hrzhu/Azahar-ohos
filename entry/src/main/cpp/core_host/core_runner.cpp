@@ -35,7 +35,9 @@
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/service.h"
+#include "core/hw/unique_data.h"
 #include "core/loader/loader.h"
 #include "core/perf_stats.h"
 #include "core/savestate.h"
@@ -57,6 +59,33 @@ namespace AzaharOhos {
 namespace {
 
 constexpr const char* kLogFileName = "surong_log.txt";
+constexpr int32_t kDefaultSystemLanguage = static_cast<int32_t>(Service::CFG::LANGUAGE_EN);
+constexpr int32_t kDefaultSystemCountryCode = 49; // United States (matches cfg_defaults.cpp)
+
+bool IsValid3dsCountryCode(int32_t code) {
+    if (code == 1) {
+        return true; // Japan
+    }
+    if (code >= 8 && code <= 52) {
+        return true; // Americas
+    }
+    if (code >= 64 && code <= 128) {
+        return true; // Europe (64..127) & Taiwan (128)
+    }
+    if (code == 136 || code == 144 || code == 145 || code == 160) {
+        return true; // South Korea, Hong Kong, Macau, China
+    }
+    if (code >= 152 && code <= 156) {
+        return true; // Southeast Asia
+    }
+    if (code >= 168 && code <= 177) {
+        return true; // Middle East & India
+    }
+    if (code >= 184 && code <= 186) {
+        return true; // San Marino, Vatican City, Bermuda
+    }
+    return false;
+}
 
 std::string NormalizeDirPathWithTrailingSlash(const std::string& raw_path) {
     std::string clean = raw_path;
@@ -770,6 +799,185 @@ bool CoreRunner::GetUseDiskShaderCache() const {
     return use_disk_shader_cache_.load(std::memory_order_acquire);
 }
 
+void CoreRunner::SetRegionValue(int32_t region) {
+    const int32_t sanitized =
+        (region >= 0 && region <= 6) ? region : Settings::REGION_VALUE_AUTO_SELECT;
+    region_value_.store(sanitized, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Emulated region value set to %{public}d (applies on next start)", sanitized);
+}
+
+int32_t CoreRunner::GetRegionValue() const {
+    return region_value_.load(std::memory_order_acquire);
+}
+
+void CoreRunner::SetApplyRegionFreePatch(bool enabled) {
+    apply_region_free_patch_.store(enabled, std::memory_order_release);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "Apply region-free patch set to %{public}d (applies on next start)",
+                 enabled ? 1 : 0);
+}
+
+bool CoreRunner::GetApplyRegionFreePatch() const {
+    return apply_region_free_patch_.load(std::memory_order_acquire);
+}
+
+int32_t CoreRunner::GetSystemLanguage() const {
+    std::scoped_lock ctrl_lock(control_mutex_);
+    bool initialized = false;
+    {
+        std::scoped_lock slock(state_mutex_);
+        initialized = env_initialized_;
+    }
+    if (!initialized || boot_in_progress_ || emu_thread_active_.load(std::memory_order_acquire)) {
+        return kDefaultSystemLanguage;
+    }
+    try {
+        auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+        if (!cfg) {
+            return kDefaultSystemLanguage;
+        }
+        return static_cast<int32_t>(cfg->GetSystemLanguage());
+    } catch (const std::exception& ex) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "GetSystemLanguage exception: %{public}s", ex.what());
+        return kDefaultSystemLanguage;
+    }
+}
+
+bool CoreRunner::SetSystemLanguage(int32_t language) {
+    if (language < static_cast<int32_t>(Service::CFG::LANGUAGE_JP) ||
+        language > static_cast<int32_t>(Service::CFG::LANGUAGE_TW)) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemLanguage rejected invalid language=%{public}d", language);
+        return false;
+    }
+    std::scoped_lock ctrl_lock(control_mutex_);
+    bool initialized = false;
+    {
+        std::scoped_lock slock(state_mutex_);
+        initialized = env_initialized_;
+    }
+    if (!initialized || boot_in_progress_ || emu_thread_active_.load(std::memory_order_acquire) ||
+        state_.load(std::memory_order_acquire) != RunnerState::Idle) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemLanguage rejected while uninitialized or session active");
+        return false;
+    }
+    try {
+        auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+        if (!cfg) {
+            return false;
+        }
+        cfg->SetSystemLanguage(static_cast<Service::CFG::SystemLanguage>(language));
+        const Result res = cfg->UpdateConfigNANDSavegame();
+        (void)std::fflush(nullptr);
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemLanguage language=%{public}d ok=%{public}d", language,
+                     res.IsSuccess() ? 1 : 0);
+        return res.IsSuccess();
+    } catch (const std::exception& ex) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemLanguage exception: %{public}s", ex.what());
+        return false;
+    }
+}
+
+int32_t CoreRunner::GetSystemCountryCode() const {
+    std::scoped_lock ctrl_lock(control_mutex_);
+    bool initialized = false;
+    {
+        std::scoped_lock slock(state_mutex_);
+        initialized = env_initialized_;
+    }
+    if (!initialized || boot_in_progress_ || emu_thread_active_.load(std::memory_order_acquire)) {
+        return kDefaultSystemCountryCode;
+    }
+    try {
+        auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+        if (!cfg) {
+            return kDefaultSystemCountryCode;
+        }
+        return static_cast<int32_t>(cfg->GetCountryCode());
+    } catch (const std::exception& ex) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "GetSystemCountryCode exception: %{public}s", ex.what());
+        return kDefaultSystemCountryCode;
+    }
+}
+
+bool CoreRunner::SetSystemCountryCode(int32_t country_code) {
+    if (!IsValid3dsCountryCode(country_code)) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemCountryCode rejected invalid country_code=%{public}d", country_code);
+        return false;
+    }
+    std::scoped_lock ctrl_lock(control_mutex_);
+    bool initialized = false;
+    {
+        std::scoped_lock slock(state_mutex_);
+        initialized = env_initialized_;
+    }
+    if (!initialized || boot_in_progress_ || emu_thread_active_.load(std::memory_order_acquire) ||
+        state_.load(std::memory_order_acquire) != RunnerState::Idle) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemCountryCode rejected while uninitialized or session active");
+        return false;
+    }
+    try {
+        auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+        if (!cfg) {
+            return false;
+        }
+        cfg->SetCountryCode(static_cast<u8>(country_code));
+        const Result res = cfg->UpdateConfigNANDSavegame();
+        (void)std::fflush(nullptr);
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemCountryCode country=%{public}d ok=%{public}d", country_code,
+                     res.IsSuccess() ? 1 : 0);
+        return res.IsSuccess();
+    } catch (const std::exception& ex) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "SetSystemCountryCode exception: %{public}s", ex.what());
+        return false;
+    }
+}
+
+int32_t CoreRunner::GetCountryCompatibility(int32_t region) const {
+    std::scoped_lock ctrl_lock(control_mutex_);
+    bool initialized = false;
+    {
+        std::scoped_lock slock(state_mutex_);
+        initialized = env_initialized_;
+    }
+    if (!initialized || boot_in_progress_ || emu_thread_active_.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    try {
+        auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+        if (!cfg) {
+            return 0;
+        }
+        int32_t res = 0;
+        const u8 country = cfg->GetCountryCode();
+        if (region != Settings::REGION_VALUE_AUTO_SELECT && region >= 0 && region <= 6 &&
+            !Service::CFG::Module::IsValidRegionCountry(static_cast<u32>(region), country)) {
+            res |= 1;
+        }
+        if (HW::UniqueData::GetSecureInfoA().IsValid()) {
+            const u32 console_region = cfg->GetRegionValue(true);
+            if (!Service::CFG::Module::IsValidRegionCountry(console_region, country)) {
+                res |= 2;
+            }
+        }
+        return res;
+    } catch (const std::exception& ex) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG,
+                     "GetCountryCompatibility exception: %{public}s", ex.what());
+        return 0;
+    }
+}
+
 void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     // 1. Strict Redline: Zero JIT / FastInterp only (preserves W^X memory protection)
     Settings::values.use_cpu_jit.SetValue(false);
@@ -783,6 +991,11 @@ void CoreRunner::ApplyCoreSettings(GraphicsBackend backend) {
     for (const auto& service_module : Service::service_module_map) {
         Settings::values.lle_modules.emplace(service_module.name, false);
     }
+
+    // 2b. System region & region-free SMDH patch for installed applications
+    Settings::values.region_value.SetValue(region_value_.load(std::memory_order_acquire));
+    Settings::values.apply_region_free_patch.SetValue(
+        apply_region_free_patch_.load(std::memory_order_acquire));
 
     // 3. Pure offline, OHAudio low-latency default Sink & offline virtual Blow mic input
     Settings::values.output_type.SetValue(AudioCore::SinkType::OHAudio);

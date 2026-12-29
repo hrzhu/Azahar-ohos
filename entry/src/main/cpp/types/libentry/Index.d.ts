@@ -292,6 +292,36 @@ export const getDisableSpirvOptimizer: () => boolean;
 export const setUseDiskShaderCache: (enabled: boolean) => void;
 export const getUseDiskShaderCache: () => boolean;
 
+/**
+ * 3DS emulated hardware region (-1 = Auto-Select, 0 = JPN, 1 = USA, 2 = EUR, 3 = AUS,
+ * 4 = CHN, 5 = KOR, 6 = TWN). Applies on the next start/restart.
+ */
+export const setRegionValue: (region: number) => void;
+export const getRegionValue: () => number;
+
+/**
+ * Apply region-free SMDH patch to installed applications (default true).
+ * Applies on the next start/restart.
+ */
+export const setApplyRegionFreePatch: (enabled: boolean) => void;
+export const getApplyRegionFreePatch: () => boolean;
+
+/**
+ * 3DS NAND System Config Savegame (Service::CFG) language & country accessors.
+ * Reads/writes the active NANDDir directly; mutations require Idle state.
+ * Language codes: 0..11 (JP, EN, FR, DE, IT, ES, ZH, KO, NL, PT, RU, TW).
+ * Country codes: 1..186 (133 valid 3DS countries, default 49 = United States).
+ */
+export const getSystemLanguage: () => number;
+export const setSystemLanguage: (language: number) => boolean;
+export const getSystemCountryCode: () => number;
+export const setSystemCountryCode: (countryCode: number) => boolean;
+/**
+ * Checks whether the current NAND country code is valid for `region` (bit 0) and any
+ * linked SecureInfo_A console region (bit 1). Returns 0 when compatible.
+ */
+export const getCountryCompatibility: (region: number) => number;
+
 export const setButtonState: (button: number, pressed: boolean) => void;
 export const setAnalogState: (analog: number, x: number, y: number) => void;
 export const setMicBlowing: (active: boolean) => void;
