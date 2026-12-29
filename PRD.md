@@ -41,6 +41,7 @@
 | 2026-12-27 | v1.0.17 | 用户数据目录迁移至公共存储：在严格保持零新增权限（仍仅声明 `FILE_ACCESS_PERSIST` 与 `VIBRATE` 两项静默普通权限）的前提下，通过 `DocumentViewPicker` 的 `DocumentPickerMode.DOWNLOAD` 一键免选路径挂载公共目录（系统「文件管理」显示为 `我的手机/Download/素荣`，底层映射 `/storage/Users/currentUser/Download/com.hachi.surong/`），统一存放 `sdmc/`、`nand/`、`states/`、`log/`（日志文件去品牌化为 `surong_log.txt`）、`shaders/`、`config/`、`sysdata/`、`cheats/`、`load/`、`dump/`；内置 C++ POSIX 探针（`probeDirectoryWritable`）与沙箱降级兜底、运行期安全目录切换（`switchUserDirectory`）与日志后端重开能力；设置页数据管理同步展示当前存储目录与 `log/` 概览 | `docs(prd): 将应用用户数据目录迁移至公共存储 Download/素荣（v1.0.17）` |
 | 2026-12-27 | v1.0.18 | 主界面空状态与底栏精简：移除应用列表为空时与右下角 `+` FAB 冗余的居中「添加应用」按钮并精简提示文案；修复非全屏窗口下底栏叠加 `TYPE_NAVIGATION_INDICATOR` 导致的底部留白偏大问题，恢复 Material 3 80vp 对称留白 | `docs(prd): 移除空列表冗余按钮并修正底栏对称留白（v1.0.18）` |
 | 2026-12-28 | v1.0.19 | 物理手柄兼容性增强与自动签名切换：运行时动态接入 Game Controller Kit `@since 26.0.1` 非标准按键监听（`OH_GamePad_ButtonNonstandard_*`）及 ArkUI `KeyEvent` 兜底转发（API 20~25 无害降级），修复部分手柄键值（如 `2313`）丢键与映射无效问题；手柄自定义映射改为 1 对 1 独占绑定（重绑新实体键自动释放该 3DS 键原有绑定）并支持原生轮询捕获模拟扳机与非标准键；针对当前鸿蒙系统下 Switch Pro（`0x057E:0x2009`）默认键位错位及右肩键 `R` 与 `Home` 撞码问题，新增内置 Switch Pro 自动识别 Profile（截图键映为 3DS `Home`）与自适应键名显示，并在设置页提供可关闭开关「修复华为 Switch Pro 手柄默认映射」（默认开启）；根 `hvigorfile.ts` 按 `assembleHap` / `assembleApp` 自动切换 `debug` 与 `default` 签名 | `docs(prd): 完善物理手柄非标准键兼容、单键独占绑定与 Switch Pro 修正开关（v1.0.19）` |
+| 2026-12-29 | v1.0.20 | 新增 Z3DS 压缩 ROM 格式直读支持（`.zcci` / `.zcxi` / `.z3dsx`）：扩展 `third_party/azahar` 的 OHOS `fd://` 只读白名单与文件选择器过滤规则，复用上游 `Z3DSReadIOFile`（`zstd_seekable`）与独立逻辑偏移 `pread` 实现外置压缩 ROM 零整包拷贝导入、SMDH 元数据与图标解析、直读游玩、重定位及即时存档；在原生元数据层识别并区分显示 `ZCCI` / `ZCXI` / `Z3DSX` 格式标签，并补充 `.z3dsx` 解压头部边界校验；不引入应用内压缩/解压转码工具 | `docs(prd): 新增 .zcci/.zcxi/.z3dsx 压缩 ROM 直读支持规范（v1.0.20）` |
 
 ---
 
@@ -139,7 +140,7 @@
 | **设备形态** | 手机（竖屏 + 横屏，含挖孔屏/安全区适配） | 平板、折叠屏展开态专属布局、PC/2in1、手表 |
 | **CPU 核心** | Azahar `2127.1.1` + **FastInterp**（无 JIT） | Dynarmic JIT、`ALLOW_WRITABLE_CODE_MEMORY` ACL |
 | **网络能力** | **纯离线单机**，零网络权限、零账号体系 | 联机大厅、局域网/在线房间、自动更新、遥测、Discord RPC、云存档 |
-| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx`（原位置直读，Azahar `2127.1.1` 上游已原生恢复 `.3ds` 识别），以及未加密 `.cia` / `.zcia` / `.bcia` 安装包（支持游戏本体/试玩、更新补丁与 DLC 安装至内置虚拟 SD 卡 / NAND） | 加密 ROM/CIA、内置游戏/BIOS/密钥、联网刮削封面、压缩包（`.zip`/`.7z`）内直接流式读取 |
+| **ROM 格式** | 用户本地导入的未加密 `.3ds` / `.cci` / `.zcci` / `.cxi` / `.zcxi` / `.3dsx` / `.z3dsx`（原位置直读，其中 `.zcci`/`.zcxi`/`.z3dsx` 复用 Azahar `2127.1.1` 上游 `Z3DSReadIOFile` 可寻址 Zstandard 流式随机解压，不拷贝进沙箱；Azahar `2127.1.1` 上游已原生恢复 `.3ds` 识别），以及未加密 `.cia` / `.zcia` / `.bcia` 安装包（支持游戏本体/试玩、更新补丁与 DLC 安装至内置虚拟 SD 卡 / NAND） | 加密 ROM/CIA、应用内压缩/解压转码工具、内置游戏/BIOS/密钥、联网刮削封面、通用压缩包（`.zip`/`.7z`）内直接流式读取 |
 | **图形渲染** | Vulkan（默认）与 OpenGL ES 3.2 双后端切换、1x / 2x 内部分辨率 | 自定义后处理着色器包管理、高倍率超分（3x+ 暂不作为宣传保证项）、纹理包替换 |
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
@@ -198,8 +199,8 @@ azahar-ohos/
 ## 6. 功能需求详述
 
 ### FR-01 游戏库与本地文件管理
-1. **ROM 导入与 CIA 安装**：通过系统 `DocumentViewPicker` 统一选择本地未加密 `.3ds` / `.cci` / `.cxi` / `.3dsx` 文件或 `.cia` / `.zcia` / `.bcia` 安装包，多选时按扩展名自动分流：
-   - **普通 ROM（`.3ds` / `.cci` / `.cxi` / `.3dsx`）**：启动游戏时通过 `fd` 透传给 C++ 层随机读取，**不将大体积 ROM 拷贝进应用沙箱**。
+1. **ROM 导入与 CIA 安装**：通过系统 `DocumentViewPicker` 统一选择本地未加密 `.3ds` / `.cci` / `.zcci` / `.cxi` / `.zcxi` / `.3dsx` / `.z3dsx` 文件或 `.cia` / `.zcia` / `.bcia` 安装包，多选时按扩展名自动分流：
+   - **普通 ROM（`.3ds` / `.cci` / `.zcci` / `.cxi` / `.zcxi` / `.3dsx` / `.z3dsx`）**：启动游戏时通过 `fd` 透传给 C++ 层随机读取（Z3DS 压缩格式 `.zcci`/`.zcxi`/`.z3dsx` 通过上游 `Z3DSReadIOFile` 按帧随机解压），**不将大体积 ROM 拷贝进应用沙箱**；详情底栏与搜索索引如实展示 `ZCCI` / `ZCXI` / `Z3DSX` 格式标签，并保留压缩文件实际磁盘体积展示。
      - **API 20 URI 权限持久化策略（静默权限 + 能力检测降级）**：经真机实测（HarmonyOS 7.0.0 / API 26，兼容 API 20 基线），在 `module.json5` 中仅声明 API 12+ 静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST`（`system_grant`，无运行时弹窗，不赋予任意目录读写权）后，`canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 返回 `true`，杀进程冷启动后 `fileShare.activatePermission` 返回 `code=0`，可直接免重定位打开外置 ROM（如 `ALBW.3ds`）。
        - 代码中必须对所有 `fileShare.checkPersistentPermission` / `persistPermission` / `activatePermission` / `revokePermission` / `deactivatePermission` 调用加 `canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization')` 系统能力保护。
        - 若个别 API 20 机型不支持该能力（返回 `false` 或抛 `801`）、或原文件被移动/删除/权限被回收导致 `fs.openSync` 失败，仍保留完整优雅降级逻辑：标记 `uriInvalid = true` 并引导用户一键「重新定位」或「移除记录」。
