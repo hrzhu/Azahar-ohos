@@ -1574,7 +1574,7 @@ export struct InGameMenu {
               ListItem() {
                 this.cheatRowBuilder(item)
               }
-            }, (item: CheatListItem) => `${item.key}_${item.enabled}_${item.engineIndex}`)
+            }, (item: CheatListItem) => `${item.key}_${item.enabled}_${item.engineIndex}_${item.displayTitle}_${item.comments}`)
           }
           .width('100%')
           .layoutWeight(1)

@@ -279,19 +279,37 @@ export class CheatDatabaseManager {
     return this.zhMap.get(enName) ?? this.zhMap.get(enName.trim()) ?? '';
   }
 
+  private normalizeCodeForCompare(rawCode: string): string {
+    const rawLines: string[] = rawCode.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const out: string[] = [];
+    for (let i: number = 0; i < rawLines.length; i++) {
+      const trimmed: string = rawLines[i].trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      out.push(trimmed.replace(/\s+/g, ' ').toUpperCase());
+    }
+    return out.join('\n');
+  }
+
   /**
    * Merges runtime CheatEngine entries with built-in Sharkive entries for the current title.
    * Ordering is stable: custom/external entries appear first, followed by built-in entries
    * in their original Sharkive order (so toggling a built-in cheat never causes row jumping).
+   * An engine entry is matched to a built-in entry only when both trimmed name and normalized
+   * code match, so custom cheats reusing a built-in name with different code keep edit/delete.
    */
   public mergeCheats(
     engineCheats: CheatEntryInfo[],
     builtInCheats: BuiltInCheatEntry[],
     useChinese: boolean
   ): CheatListItem[] {
-    const builtInNameSet: Set<string> = new Set();
+    const builtInCodeByName: Map<string, string> = new Map();
     for (let i: number = 0; i < builtInCheats.length; i++) {
-      builtInNameSet.add(builtInCheats[i].enName.trim());
+      const normName: string = builtInCheats[i].enName.trim();
+      if (!builtInCodeByName.has(normName)) {
+        builtInCodeByName.set(normName, this.normalizeCodeForCompare(builtInCheats[i].code));
+      }
     }
 
     const engineByName: Map<string, CheatEntryInfo> = new Map();
@@ -300,7 +318,12 @@ export class CheatDatabaseManager {
     for (let i: number = 0; i < engineCheats.length; i++) {
       const ec: CheatEntryInfo = engineCheats[i];
       const normName: string = ec.name.trim();
-      if (builtInNameSet.has(normName) && !engineByName.has(normName)) {
+      const builtInCode: string | undefined = builtInCodeByName.get(normName);
+      const isExactBuiltInMatch: boolean = builtInCode !== undefined &&
+        !engineByName.has(normName) &&
+        this.normalizeCodeForCompare(ec.code) === builtInCode;
+
+      if (isExactBuiltInMatch) {
         engineByName.set(normName, ec);
       } else {
         const zh: string = useChinese ? this.lookupChineseName(ec.name) : '';
