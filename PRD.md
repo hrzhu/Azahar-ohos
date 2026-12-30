@@ -43,6 +43,7 @@
 | 2026-12-28 | v1.0.19 | 物理手柄兼容性增强与自动签名切换：运行时动态接入 Game Controller Kit `@since 26.0.1` 非标准按键监听（`OH_GamePad_ButtonNonstandard_*`）及 ArkUI `KeyEvent` 兜底转发（API 20~25 无害降级），修复部分手柄键值（如 `2313`）丢键与映射无效问题；手柄自定义映射改为 1 对 1 独占绑定（重绑新实体键自动释放该 3DS 键原有绑定）并支持原生轮询捕获模拟扳机与非标准键；针对当前鸿蒙系统下 Switch Pro（`0x057E:0x2009`）默认键位错位及右肩键 `R` 与 `Home` 撞码问题，新增内置 Switch Pro 自动识别 Profile（截图键映为 3DS `Home`）与自适应键名显示，并在设置页提供可关闭开关「修复华为 Switch Pro 手柄默认映射」（默认开启）；根 `hvigorfile.ts` 按 `assembleHap` / `assembleApp` 自动切换 `debug` 与 `default` 签名 | `docs(prd): 完善物理手柄非标准键兼容、单键独占绑定与 Switch Pro 修正开关（v1.0.19）` |
 | 2026-12-29 | v1.0.20 | 新增 Z3DS 压缩 ROM 格式直读支持（`.zcci` / `.zcxi` / `.z3dsx`）：扩展 `third_party/azahar` 的 OHOS `fd://` 只读白名单与文件选择器过滤规则，复用上游 `Z3DSReadIOFile`（`zstd_seekable`）与独立逻辑偏移 `pread` 实现外置压缩 ROM 零整包拷贝导入、SMDH 元数据与图标解析、直读游玩、重定位及即时存档；在原生元数据层识别并区分显示 `ZCCI` / `ZCXI` / `Z3DSX` 格式标签，并补充 `.z3dsx` 解压头部边界校验；不引入应用内压缩/解压转码工具 | `docs(prd): 新增 .zcci/.zcxi/.z3dsx 压缩 ROM 直读支持规范（v1.0.20）` |
 | 2026-12-29 | v1.0.21 | 对齐 Android 端新增「系统」设置分组：新增**模拟区域（Region）**（默认「自动选择」，可选日/美/欧/澳/中/韩/台，透传至 `Settings::values.region_value`）、**解除区域锁（应用全区补丁）**开关（默认开启，透传至 `Settings::values.apply_region_free_patch`）、**国家/地区**（133 项，支持搜索与常用置顶）及**系统语言**（12 项）四项设置；其中国家/地区与系统语言直接读写 3DS NAND 配置存档（`Service::CFG::Module` -> `nand/.../sysdata/00010017/00000000/config`）以作为单一数据源并天然跟随公共/沙箱目录切换，区域与国家不匹配时弹出兼容提示 | `docs(prd): 新增系统区域、全区补丁、国家与语言设置规范（v1.0.21）` |
+| 2026-12-31 | v1.0.22 | 新增离线「作弊码（Cheats）」功能：内置 `FlagBrew/Sharkive` 离线 3DS 作弊码数据库（`rawfile/cheats/3ds.json`，GPLv3）与独立中文译名映射表（`rawfile/cheats/3ds_zh.json`）；桥接 Azahar 核心 `Cheats::CheatEngine` 实现运行期实时启用/停用、新增、编辑、删除与一键关闭，并持久化至用户数据目录 `cheats/<TitleID>.txt`；游戏内左侧抽屉菜单在「即时存档」下方新增「作弊码」二级视图，自动按当前运行游戏的 16 位 Title ID 匹配内置库并与本地自定义作弊码合并展示，系统语言为中文时主标题显示中文译名并保留英文原名作为次级副标题，非中文环境直接显示原版英文名；「关于」页同步补充 `FlagBrew/Sharkive` 开源致谢 | `docs(prd): 新增离线作弊码引擎、内置双语数据库与游戏内抽屉 UI 规范（v1.0.22）` |
 
 ---
 
@@ -146,6 +147,7 @@
 | **音频** | OHAudio 低延迟输出、静音/音量开关 | 空间音频、音频设备热插拔高级路由 |
 | **输入外设** | 虚拟触控手柄、下屏直接触摸、Game Controller Kit 蓝牙/USB 手柄 | 相机（返回黑/空帧）、麦克风（以虚拟“模拟吹气”键替代）、Amiibo/NFC、自定义宏 |
 | **存档能力** | 游戏内原生存档（`sdmc`/`nand`）+ 2 个快捷即时存档槽位（1.0 版开放，更多槽位规划在后续 Pro 版实现）+ 存档目录查看/导出 | 云同步、自动定时快照 |
+| **作弊码（Cheats）** | 离线内置 `FlagBrew/Sharkive` 3DS 作弊码库（`3ds.json` + 独立中文译名表 `3ds_zh.json`）、按游戏 Title ID 自动匹配、游戏内实时开关与手动新增/编辑/删除（持久化至 `cheats/<TitleID>.txt`） | 联网在线下载/同步作弊码数据库、CTRPluginFramework `.plg` 插件运行、内存搜索器 |
 | **权限策略** | **仅声明 2 项系统静默普通权限（`system_grant`，无运行时弹窗）**：`ohos.permission.FILE_ACCESS_PERSIST`（持久化用户通过 `DocumentViewPicker` 主动选取的 ROM URI）与 `ohos.permission.VIBRATE`（`FR-04` 虚拟手柄轻震动触感反馈）；严禁声明 `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何危险权限 | 任何需弹窗向用户申请的运行时危险权限及 `INTERNET`、`BLUETOOTH` 等联网/敏感权限 |
 
 ---
@@ -181,12 +183,14 @@ azahar-ohos/
         │   ├── audio/                # OHAudio Sink 实现
         │   ├── input/                # 虚拟输入、触摸映射与 Game Controller Kit 适配
         │   └── types/libentry/       # Index.d.ts 类型声明（绑定 libentry.so）
+        ├── resources/
+        │   └── rawfile/cheats/       # 内置离线 3DS 作弊码库（3ds.json）与中文译名映射表（3ds_zh.json）
         └── ets/
             ├── entryability/         # 沙箱目录初始化、横竖屏与沉浸式控制
             ├── pages/                # Index（游戏库）、EmulationPage、SettingsPage、AboutPage
             ├── components/           # VirtualPad、InGameMenu、FpsOverlay、CiaInstallSheet 等
             ├── store/                # 游戏记录与设置持久化（Preferences）
-            └── utils/                # ROM 选择与 fd 管理、CIA 安装流、存档导出工具、安全区工具
+            └── utils/                # ROM 选择与 fd 管理、CIA 安装流、作弊码库管理、存档导出工具、安全区工具
 ```
 
 ### 5.3 CMake 裁剪与编译基线
@@ -247,6 +251,10 @@ azahar-ohos/
 2. 菜单项对齐 Android `menu_in_game.xml` 分组并保持精简：
    - **继续模拟** / **暂停模拟** / **重启游戏** / **退出游戏**
    - **即时存档（Save States）**：1.0 版先开放 **2 个快捷槽位**（槽位 1 ~ 2），后续升级 Pro 版支持更多槽位；支持在抽屉内展开或切换查看时间戳、一键保存/读取/删除，覆盖已有槽位前提供确认提示。
+   - **作弊码（Cheats，`v1.0.22` 新增）**：置于「即时存档」下方，点击后在抽屉内平滑切入二级视图（与「手柄键位映射」交互一致）：
+     - **离线内置库与双语显示**：内置 `FlagBrew/Sharkive` 离线 3DS 数据库（`rawfile/cheats/3ds.json`，GPLv3）与独立中文译名映射表（`rawfile/cheats/3ds_zh.json`），首次打开时懒加载并按当前运行游戏的 16 位大写 Title ID 自动匹配；**系统语言为中文时**，主标题显示中文译名并保留英文原名作次级副标题（防止术语歧义，同时支持中英文搜索）；**系统语言为英文或其他非中文语言时**，直接使用原版英文名。
+     - **按需同步与实时生效**：内置库条目默认仅在展示层与 `Cheats::CheatEngine` 合并，用户开启某条内置作弊码时才写入引擎并持久化至用户数据目录 `cheats/<TitleID>.txt`（避免向磁盘写入大量未启用条目），游戏运行期间即时生效；已存在于 `cheats/<TitleID>.txt` 中的作弊码（含用户从外部放入的文件）自动加载展示。
+     - **管理能力**：支持关键词搜索、全部 / 已启用筛选、一键「全部关闭」，以及手动「+ 添加」/ 编辑 / 删除自定义 Gateway / Action Replay 格式作弊码（校验每行 17 字符 `XXXXXXXX YYYYYYYY` 格式）。
    - **快捷操作与操控覆盖层**：双屏布局切换、主副屏互换、虚拟按键显隐与不透明度、触感反馈、手柄键位映射子面板、音频静音、显示/隐藏 FPS 性能浮层、渲染后端与异步着色器编译开关（持久化，重启游戏后生效，GLES 下注明仅对 Vulkan 生效）。
 
 ### FR-06 设置页与关于页
@@ -355,7 +363,7 @@ azahar-ohos/
 
 - [ ] **权限审计**：解压 Release `.app` / `.hap` 核查最终合并的 `module.json`，确认 `debug` 为 `false`、`minAPIVersion` 为 API 20（`60000020`），`requestPermissions` **有且仅有 2 项**静默普通权限 `ohos.permission.FILE_ACCESS_PERSIST` 与 `ohos.permission.VIBRATE`，且**不含** `INTERNET`、`CAMERA`、`MICROPHONE`、`LOCATION`、`BLUETOOTH` 或任何存储/媒体危险权限。
 - [ ] **离线冷启动与隐私合规**：清空应用数据后开启**飞行模式**冷启动，确认直接进入游戏库空状态且无联网报错；进入「设置 → 关于与合规」，确认离线单机说明、动态版本号、Azahar `2127.1.1` 与 GPLv3+ 开源声明完整可读，点击「查看代码」在断网/无浏览器场景下优雅降级为复制链接且应用自身无联网请求；确认华为 AGC 控制台已配置标准托管隐私政策声明。
-- [ ] **全流程单机验证**：纯断网状态下完成首次自动挂载公共目录（`我的手机/Download/素荣`）与冷启动持久化校验、ROM 导入与 `.cia` 安装（含游戏本体、更新补丁/DLC，验证实时进度、自动入库及移除时选择卸载释放空间且保留游戏存档）、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、原生存档/即时存档存取与 `log/surong_log.txt` 落盘、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及存档 `.zip` 导出至系统「文件管理」。
+- [ ] **全流程单机验证**：纯断网状态下完成首次自动挂载公共目录（`我的手机/Download/素荣`）与冷启动持久化校验、ROM 导入与 `.cia` 安装（含游戏本体、更新补丁/DLC，验证实时进度、自动入库及移除时选择卸载释放空间且保留游戏存档）、启动游玩、虚拟按键/下屏触控、横竖屏切换、前后台切换、原生存档/即时存档存取与 `log/surong_log.txt` 落盘、游戏内作弊码（内置 Sharkive 库中英文自适应显示、搜索、开关实时生效、手动增删改与 `cheats/<TitleID>.txt` 持久化）、切换 Vulkan/GLES、调整 1x/2x 分辨率与帧率限制/异步着色器开关、设置重启保留及存档 `.zip` 导出至系统「文件管理」。
 - [ ] **文件与异常健壮性**：验证导入损坏文件、加密 ROM/CIA、剩余空间不足时安装 CIA、取消文件选择器、原 ROM 文件被移走或已安装 CIA 内容缺失后再点击启动、无存档时点击导出及清空游戏库索引等边界场景，均给出友好中文提示且不崩溃。
 - [ ] **品牌与非官方移植合规核查**：确认应用名（`素荣`）、包名（`com.hachi.surong`）、桌面图标与名称、首页/设置/菜单文案及导出存档文件名（`surong_saves_*.zip`）均不含 `Azahar` 品牌词且图标不与上游官方 Logo 混淆；「关于」页清晰声明非官方衍生移植属性并完整保留 GPLv3+ 上游署名与仓库地址。
 - [ ] **合规素材与二进制核查**：确认应用内不含任何商业 ROM/BIOS/密钥、联网请求及外部下载链接；`libentry.so` 零 `RWE` 段且 `DT_NEEDED` 100% 兼容 API 20；商店截屏素材全部来自开源 Homebrew。
