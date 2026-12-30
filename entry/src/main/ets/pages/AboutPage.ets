@@ -16,6 +16,7 @@ const DOMAIN = 0xD001;
 const TAG = 'AzaharAboutUI';
 
 const PROJECT_REPO_URL: string = 'https://github.com/hrzhu/Azahar-ohos';
+const QQ_GROUP_NUMBER: string = '3264733166';
 const UPSTREAM_VERSION_TAG: string = '2127.1.1';
 
 interface CreditItem {
@@ -362,31 +363,62 @@ struct AboutPage {
 
           this.sectionDivider()
 
-          // Bottom centered "查看代码" button: opens fork repository in system browser
-          Row() {
-            Button() {
-              Row({ space: 8 }) {
-                Image($r('app.media.ic_github'))
-                  .width(20)
-                  .height(20)
-                  .fillColor(this.p().onSecondaryContainer)
-                Text('查看代码')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().onSecondaryContainer)
+          // Bottom centered action buttons: repository and QQ feedback group
+          Column({ space: 6 }) {
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
+              Button() {
+                Row({ space: 8 }) {
+                  Image($r('app.media.ic_github'))
+                    .width(20)
+                    .height(20)
+                    .fillColor(this.p().onSecondaryContainer)
+                  Text('查看代码')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.p().onSecondaryContainer)
+                }
+                .padding({ left: 20, right: 22 })
               }
-              .padding({ left: 20, right: 22 })
+              .type(ButtonType.Capsule)
+              .height(42)
+              .backgroundColor(this.p().secondaryContainer)
+              .margin({ left: 6, right: 6, bottom: 8 })
+              .onClick(() => {
+                this.openRepositoryInBrowser();
+              })
+
+              Button() {
+                Row({ space: 8 }) {
+                  Image($r('app.media.ic_group'))
+                    .width(20)
+                    .height(20)
+                    .fillColor(this.p().onSecondaryContainer)
+                  Text('复制 QQ 群号')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.p().onSecondaryContainer)
+                }
+                .padding({ left: 20, right: 22 })
+              }
+              .type(ButtonType.Capsule)
+              .height(42)
+              .backgroundColor(this.p().secondaryContainer)
+              .margin({ left: 6, right: 6, bottom: 8 })
+              .accessibilityText(`复制 QQ 群号 ${QQ_GROUP_NUMBER}`)
+              .onClick(() => {
+                this.copyTextToClipboard(QQ_GROUP_NUMBER, `群号 ${QQ_GROUP_NUMBER}`);
+              })
             }
-            .type(ButtonType.Capsule)
-            .height(42)
-            .backgroundColor(this.p().secondaryContainer)
-            .onClick(() => {
-              this.openRepositoryInBrowser();
-            })
+            .width('100%')
+
+            Text(`问题反馈 QQ 群：${QQ_GROUP_NUMBER}`)
+              .fontSize(12)
+              .fontColor(this.p().onSurfaceVariant)
+              .textAlign(TextAlign.Center)
           }
           .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .padding({ top: 18, bottom: this.bottomAvoidVp + 24 })
+          .alignItems(HorizontalAlign.Center)
+          .padding({ left: 16, right: 16, top: 18, bottom: this.bottomAvoidVp + 24 })
         }
         .width('100%')
       }
