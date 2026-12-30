@@ -132,21 +132,47 @@ std::string SanitizeCheatName(const std::string& raw) {
 }
 
 std::string SanitizeCheatComments(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
+    std::string normalized;
+    normalized.reserve(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) {
         const char ch = raw[i];
         if (ch == '\r') {
             if (i + 1 < raw.size() && raw[i + 1] == '\n') {
                 ++i;
             }
-            out.push_back('\n');
+            normalized.push_back('\n');
         } else {
-            out.push_back(ch);
+            normalized.push_back(ch);
         }
     }
-    while (!out.empty() && out.back() == '\n') {
-        out.pop_back();
+    while (!normalized.empty() && normalized.back() == '\n') {
+        normalized.pop_back();
+    }
+    if (normalized.empty()) {
+        return normalized;
+    }
+
+    // Avoid upstream GatewayCheat::LoadFile enabled marker ("*citra_enabled") collision:
+    // ToString() prefixes every comment line with '*' and LoadFile() strips outer whitespace.
+    std::string out;
+    out.reserve(normalized.size() + 16);
+    size_t pos = 0;
+    while (pos <= normalized.size()) {
+        const size_t next = normalized.find('\n', pos);
+        std::string line = (next == std::string::npos) ? normalized.substr(pos)
+                                                       : normalized.substr(pos, next - pos);
+        if (pos > 0) {
+            out.push_back('\n');
+        }
+        if (TrimAsciiWhitespace(line) == "citra_enabled") {
+            out += "note: citra_enabled";
+        } else {
+            out += line;
+        }
+        if (next == std::string::npos) {
+            break;
+        }
+        pos = next + 1;
     }
     return out;
 }
@@ -2287,10 +2313,11 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
 
     auto cleanup = [&]() {
         session_loaded_.store(false, std::memory_order_release);
-        active_title_id_.store(0, std::memory_order_release);
         {
-            // Drain any in-flight NAPI CheatEngine call before shutting down Core::System
+            // Drain any in-flight NAPI CheatEngine call before clearing active_title_id_ and
+            // shutting down Core::System so in-flight SaveCheatFile() writes to the real Title ID.
             std::scoped_lock clock(cheats_api_mutex_);
+            active_title_id_.store(0, std::memory_order_release);
         }
         {
             std::scoped_lock plock(pause_mutex_);
