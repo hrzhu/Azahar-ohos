@@ -26,6 +26,7 @@ interface CreditItem {
 
 const OPEN_SOURCE_CREDITS: CreditItem[] = [
   { name: 'Azahar / Citra Project', role: '上游 3DS 模拟核心（Tag 2127.1.1，GPLv2+/GPLv3+）' },
+  { name: 'FlagBrew / Sharkive', role: '内置离线 3DS 作弊码数据库（Gateshark/AR，GPLv3）' },
   { name: 'FastInterp', role: '纯软件 ARM 解释器核心（无 JIT、兼容 W^X 安全内存）' },
   { name: 'Vulkan-Headers / glslang / SPIRV-Tools', role: 'Vulkan 图形接口与着色器编译管线' },
   { name: 'fmt / Boost / Crypto++ / Zstandard / SoundTouch', role: '基础 C++ 工具库、加密解密、存档压缩与音频处理' },

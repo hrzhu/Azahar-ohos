@@ -6,6 +6,7 @@ import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import azaharNapi, {
+  CheatEntryInfo,
   GamepadButtonBinding,
   GamepadLastKeyEvent,
   GamepadStatus,
@@ -15,6 +16,12 @@ import azaharNapi, {
   SaveStateSlotInfo,
   ScreenLayoutMetrics
 } from 'libentry.so';
+import {
+  BuiltInCheatEntry,
+  CheatDatabaseManager,
+  CheatListItem,
+  isSystemLanguageChinese
+} from '../utils/CheatDatabaseManager';
 import {
   ControlPreferences,
   ControlPreferencesStore,
@@ -159,6 +166,12 @@ struct EmulationPage {
   @State gamepadBindings: GamepadButtonBinding[] = [];
   @State showGamepadMappingModal: boolean = false;
   @State capturingForButton: number = -1;
+  @State activeTitleId: string = '';
+  @State cheatsList: CheatListItem[] = [];
+  @State cheatsLoading: boolean = false;
+  @State cheatsUseChinese: boolean = true;
+  @State builtInCheatsCount: number = 0;
+  @State showCheatsPanel: boolean = false;
 
   private safeTopPx: number = 0;
   private safeBottomPx: number = 0;
@@ -189,6 +202,10 @@ struct EmulationPage {
 
   private readonly libraryStore: GameLibraryStore = GameLibraryStore.getInstance();
   private readonly controlStore: ControlPreferencesStore = ControlPreferencesStore.getInstance();
+  private readonly cheatDb: CheatDatabaseManager = CheatDatabaseManager.getInstance();
+  private builtInCheatsCache: BuiltInCheatEntry[] = [];
+  private builtInCheatsLoadedTitleId: string = '';
+  private builtInCheatsLoadedChinese: boolean = false;
   private prefsReady: Promise<void> | null = null;
 
   private vulkanCtrl: EmulationSurfaceController = new EmulationSurfaceController(
@@ -274,6 +291,10 @@ struct EmulationPage {
       if (this.showGamepadMappingModal) {
         this.stopCapturePolling();
         this.showGamepadMappingModal = false;
+        return true;
+      }
+      if (this.showCheatsPanel) {
+        this.showCheatsPanel = false;
         return true;
       }
       this.closeMenuAndResume();
@@ -909,9 +930,11 @@ struct EmulationPage {
       // Ignore pause error
     }
     this.showGamepadMappingModal = false;
+    this.showCheatsPanel = false;
     this.capturingForButton = -1;
     this.refreshStats();
     this.refreshSaveStatesAndGamepad();
+    this.refreshCheatsAsync().catch(() => {});
     this.menuVisible = true;
   }
 
@@ -922,6 +945,7 @@ struct EmulationPage {
     }
     this.stopCapturePolling();
     this.showGamepadMappingModal = false;
+    this.showCheatsPanel = false;
     this.capturingForButton = -1;
     this.menuVisible = false;
     try {
@@ -969,6 +993,138 @@ struct EmulationPage {
       this.gamepadBindings = azaharNapi.getGamepadButtonMapping();
     } catch {
       this.gamepadBindings = [];
+    }
+  }
+
+  private syncCheatsFromEngine(): void {
+    try {
+      const engineCheats: CheatEntryInfo[] = azaharNapi.getCheats();
+      this.cheatsList = this.cheatDb.mergeCheats(
+        engineCheats,
+        this.builtInCheatsCache,
+        this.cheatsUseChinese
+      );
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'syncCheatsFromEngine failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private async refreshCheatsAsync(): Promise<void> {
+    let tid: string = '';
+    try {
+      tid = azaharNapi.getActiveTitleId();
+    } catch {
+      tid = '';
+    }
+    const useChinese: boolean = isSystemLanguageChinese();
+    this.activeTitleId = tid;
+    this.cheatsUseChinese = useChinese;
+
+    const needsDbLoad: boolean = tid.length > 0 &&
+      (this.builtInCheatsLoadedTitleId !== tid || this.builtInCheatsLoadedChinese !== useChinese);
+
+    if (tid.length === 0) {
+      this.builtInCheatsCache = [];
+      this.builtInCheatsCount = 0;
+      this.builtInCheatsLoadedTitleId = '';
+      this.syncCheatsFromEngine();
+      return;
+    }
+
+    if (needsDbLoad) {
+      const ctx: common.UIAbilityContext | null = this.getAbilityContext();
+      if (ctx !== null) {
+        this.cheatsLoading = true;
+        try {
+          const loaded: BuiltInCheatEntry[] =
+            await this.cheatDb.getBuiltInCheats(ctx, tid, useChinese);
+          if (this.isDisappeared || this.isExiting) {
+            return;
+          }
+          this.builtInCheatsCache = loaded;
+          this.builtInCheatsCount = loaded.length;
+          this.builtInCheatsLoadedTitleId = tid;
+          this.builtInCheatsLoadedChinese = useChinese;
+        } finally {
+          this.cheatsLoading = false;
+        }
+      }
+    }
+
+    this.syncCheatsFromEngine();
+  }
+
+  private handleToggleCheat(item: CheatListItem, enabled: boolean): void {
+    try {
+      if (item.engineIndex >= 0) {
+        azaharNapi.setCheatEnabled(item.engineIndex, enabled);
+      } else if (enabled) {
+        const newIdx: number = azaharNapi.addCheat(item.enName, item.code, item.comments, true);
+        if (newIdx < 0) {
+          this.showToast(this.cheatsUseChinese ? '启用作弊码失败（代码格式无效）' : 'Failed to enable cheat');
+          return;
+        }
+      }
+      this.syncCheatsFromEngine();
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'handleToggleCheat failed: %{public}s', JSON.stringify(err));
+      this.showToast(this.cheatsUseChinese ? '切换作弊码失败' : 'Failed to toggle cheat');
+    }
+  }
+
+  private handleDisableAllCheats(): void {
+    try {
+      azaharNapi.setAllCheatsEnabled(false);
+      this.syncCheatsFromEngine();
+      this.showToast(this.cheatsUseChinese ? '已关闭全部作弊码' : 'All cheats disabled');
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'handleDisableAllCheats failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private handleAddCheat(name: string, code: string, comments: string): boolean {
+    try {
+      const idx: number = azaharNapi.addCheat(name, code, comments, true);
+      if (idx >= 0) {
+        this.syncCheatsFromEngine();
+        this.showToast(this.cheatsUseChinese ? '已添加并启用作弊码' : 'Cheat added and enabled');
+        return true;
+      }
+      return false;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'handleAddCheat failed: %{public}s', JSON.stringify(err));
+      return false;
+    }
+  }
+
+  private handleUpdateCheat(
+    engineIndex: number,
+    name: string,
+    code: string,
+    comments: string,
+    enabled: boolean
+  ): boolean {
+    try {
+      const ok: boolean = azaharNapi.updateCheat(engineIndex, name, code, comments, enabled);
+      if (ok) {
+        this.syncCheatsFromEngine();
+        this.showToast(this.cheatsUseChinese ? '已保存作弊码修改' : 'Cheat updated');
+      }
+      return ok;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'handleUpdateCheat failed: %{public}s', JSON.stringify(err));
+      return false;
+    }
+  }
+
+  private handleRemoveCheat(engineIndex: number): void {
+    try {
+      if (azaharNapi.removeCheat(engineIndex)) {
+        this.syncCheatsFromEngine();
+        this.showToast(this.cheatsUseChinese ? '已删除作弊码' : 'Cheat removed');
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'handleRemoveCheat failed: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -1026,6 +1182,7 @@ struct EmulationPage {
     this.isLaunching = true;
     this.menuVisible = false;
     this.showGamepadMappingModal = false;
+    this.showCheatsPanel = false;
     this.capturingForButton = -1;
     this.releaseBottomScreenTouch();
     try {
@@ -1756,6 +1913,12 @@ struct EmulationPage {
           gamepadBindings: this.gamepadBindings,
           showGamepadMappingModal: this.showGamepadMappingModal,
           capturingForButton: this.capturingForButton,
+          activeTitleId: this.activeTitleId,
+          cheatsList: this.cheatsList,
+          cheatsLoading: this.cheatsLoading,
+          cheatsUseChinese: this.cheatsUseChinese,
+          builtInCheatsCount: this.builtInCheatsCount,
+          showCheatsPanel: this.showCheatsPanel,
           onResume: () => {
             this.closeMenuAndResume();
           },
@@ -1841,6 +2004,35 @@ struct EmulationPage {
           },
           onResetGamepadMapping: () => {
             this.handleResetGamepadMapping();
+          },
+          onOpenCheats: () => {
+            this.showGamepadMappingModal = false;
+            this.showCheatsPanel = true;
+            this.refreshCheatsAsync().catch(() => {});
+          },
+          onCloseCheats: () => {
+            this.showCheatsPanel = false;
+          },
+          onToggleCheat: (item: CheatListItem, enabled: boolean) => {
+            this.handleToggleCheat(item, enabled);
+          },
+          onDisableAllCheats: () => {
+            this.handleDisableAllCheats();
+          },
+          onAddCheat: (name: string, code: string, comments: string): boolean => {
+            return this.handleAddCheat(name, code, comments);
+          },
+          onUpdateCheat: (
+            engineIndex: number,
+            name: string,
+            code: string,
+            comments: string,
+            enabled: boolean
+          ): boolean => {
+            return this.handleUpdateCheat(engineIndex, name, code, comments, enabled);
+          },
+          onRemoveCheat: (engineIndex: number) => {
+            this.handleRemoveCheat(engineIndex);
           },
         })
       }

@@ -21,6 +21,11 @@ import {
   getButton3DSLabel,
   getGamepadKeyLabel
 } from '../utils/NativeContract';
+import {
+  CheatListItem,
+  CheatCodeValidationResult,
+  validateGatewayCheatCode
+} from '../utils/CheatDatabaseManager';
 import { toDisplayImageUri } from '../utils/RomManager';
 
 function padTwo(n: number): string {
@@ -99,9 +104,24 @@ export struct InGameMenu {
   @Prop gamepadBindings: GamepadButtonBinding[] = [];
   @Prop showGamepadMappingModal: boolean = false;
   @Prop capturingForButton: number = -1;
+  @Prop activeTitleId: string = '';
+  @Prop cheatsList: CheatListItem[] = [];
+  @Prop cheatsLoading: boolean = false;
+  @Prop cheatsUseChinese: boolean = true;
+  @Prop builtInCheatsCount: number = 0;
+  @Prop showCheatsPanel: boolean = false;
 
   @State expandedSection: string = 'savestates'; // '' | 'savestates' | 'overlay' | 'layout' | 'graphics'
   @State iconLoadFailed: boolean = false;
+  @State cheatSearchQuery: string = '';
+  @State cheatFilterEnabledOnly: boolean = false;
+  @State cheatEditorMode: string = ''; // '' | 'add' | 'edit'
+  @State editingCheatEngineIndex: number = -1;
+  @State editingCheatEnabled: boolean = true;
+  @State cheatInputName: string = '';
+  @State cheatInputCode: string = '';
+  @State cheatInputComments: string = '';
+  @State cheatInputError: string = '';
 
   @StorageProp(APP_STORAGE_THEME_ID) themeId: string = 'blue';
   @StorageProp(APP_STORAGE_IS_DARK) isDark: boolean = false;
@@ -132,6 +152,19 @@ export struct InGameMenu {
   onCancelCaptureButton: () => void = () => {};
   onAssignGamepadKey: (keyCode: number, button3ds: number) => void = () => {};
   onResetGamepadMapping: () => void = () => {};
+  onOpenCheats: () => void = () => {};
+  onCloseCheats: () => void = () => {};
+  onToggleCheat: (item: CheatListItem, enabled: boolean) => void = () => {};
+  onDisableAllCheats: () => void = () => {};
+  onAddCheat: (name: string, code: string, comments: string) => boolean = () => false;
+  onUpdateCheat: (
+    engineIndex: number,
+    name: string,
+    code: string,
+    comments: string,
+    enabled: boolean
+  ) => boolean = () => false;
+  onRemoveCheat: (engineIndex: number) => void = () => {};
 
   private p(): M3Palette {
     return getM3Palette(this.themeId, this.isDark);
@@ -139,6 +172,121 @@ export struct InGameMenu {
 
   private toggleSection(section: string): void {
     this.expandedSection = this.expandedSection === section ? '' : section;
+  }
+
+  private resetCheatSubState(): void {
+    this.cheatSearchQuery = '';
+    this.cheatFilterEnabledOnly = false;
+    this.closeCheatEditor();
+  }
+
+  private closeCheatEditor(): void {
+    this.cheatEditorMode = '';
+    this.editingCheatEngineIndex = -1;
+    this.editingCheatEnabled = true;
+    this.cheatInputName = '';
+    this.cheatInputCode = '';
+    this.cheatInputComments = '';
+    this.cheatInputError = '';
+  }
+
+  private openAddCheatEditor(): void {
+    this.cheatEditorMode = 'add';
+    this.editingCheatEngineIndex = -1;
+    this.editingCheatEnabled = true;
+    this.cheatInputName = '';
+    this.cheatInputCode = '';
+    this.cheatInputComments = '';
+    this.cheatInputError = '';
+  }
+
+  private openEditCheatEditor(item: CheatListItem): void {
+    if (item.engineIndex < 0) {
+      return;
+    }
+    this.cheatEditorMode = 'edit';
+    this.editingCheatEngineIndex = item.engineIndex;
+    this.editingCheatEnabled = item.enabled;
+    this.cheatInputName = item.enName;
+    this.cheatInputCode = item.code;
+    this.cheatInputComments = item.comments;
+    this.cheatInputError = '';
+  }
+
+  private submitCheatEditor(): void {
+    const cleanName: string = this.cheatInputName.replace(/[\r\n]+/g, ' ').trim();
+    if (cleanName.length === 0) {
+      this.cheatInputError = this.cheatsUseChinese ? '请输入作弊码名称' : 'Please enter a cheat name';
+      return;
+    }
+    const validation: CheatCodeValidationResult =
+      validateGatewayCheatCode(this.cheatInputCode, this.cheatsUseChinese);
+    if (!validation.valid) {
+      this.cheatInputError = validation.errorMessage;
+      return;
+    }
+    const cleanComments: string = this.cheatInputComments.trim();
+    let ok: boolean = false;
+    if (this.cheatEditorMode === 'edit' && this.editingCheatEngineIndex >= 0) {
+      ok = this.onUpdateCheat(
+        this.editingCheatEngineIndex,
+        cleanName,
+        validation.normalizedCode,
+        cleanComments,
+        this.editingCheatEnabled
+      );
+    } else {
+      ok = this.onAddCheat(cleanName, validation.normalizedCode, cleanComments);
+    }
+    if (ok) {
+      this.closeCheatEditor();
+    } else {
+      this.cheatInputError = this.cheatsUseChinese
+        ? '保存失败，请确认游戏会话处于运行或暂停状态'
+        : 'Failed to save cheat while emulation is not active';
+    }
+  }
+
+  private getEnabledCheatsCount(): number {
+    let count: number = 0;
+    for (let i: number = 0; i < this.cheatsList.length; i++) {
+      if (this.cheatsList[i].enabled) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private getCheatsEntryTrailingText(): string {
+    const enabledCount: number = this.getEnabledCheatsCount();
+    if (enabledCount > 0) {
+      return `已启用 ${enabledCount} 项 ›`;
+    }
+    if (this.cheatsList.length > 0) {
+      return `${this.cheatsList.length} 项 ›`;
+    }
+    return '›';
+  }
+
+  private getFilteredCheats(): CheatListItem[] {
+    const q: string = this.cheatSearchQuery.trim().toLowerCase();
+    const out: CheatListItem[] = [];
+    for (let i: number = 0; i < this.cheatsList.length; i++) {
+      const item: CheatListItem = this.cheatsList[i];
+      if (this.cheatFilterEnabledOnly && !item.enabled) {
+        continue;
+      }
+      if (q.length > 0) {
+        const hitTitle: boolean = item.displayTitle.toLowerCase().indexOf(q) >= 0;
+        const hitEn: boolean = item.enName.toLowerCase().indexOf(q) >= 0;
+        const hitSub: boolean = item.subtitle.toLowerCase().indexOf(q) >= 0;
+        if (!hitTitle && !hitEn && !hitSub) {
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    return out;
   }
 
   private getBoundKeysText(button3ds: number): string {
@@ -496,7 +644,21 @@ export struct InGameMenu {
             .margin({ top: 2, bottom: 4 })
           }
 
-          // 4. Overlay & Gamepad Controls accordion
+          // 4. Cheats drill-down panel
+          this.drawerActionRowBuilder({
+            icon: $r('app.media.ic_cheats'),
+            label: '作弊码',
+            trailingText: this.getCheatsEntryTrailingText(),
+            highlighted: false,
+            isDanger: false,
+            enabled: this.isActiveSession && !this.isLaunching,
+            onTap: () => {
+              this.resetCheatSubState();
+              this.onOpenCheats();
+            },
+          })
+
+          // 5. Overlay & Gamepad Controls accordion
           this.drawerActionRowBuilder({
             icon: $r('app.media.ic_controller_outline'),
             label: '操控覆盖层与手柄',
@@ -938,6 +1100,494 @@ export struct InGameMenu {
     .height('100%')
   }
 
+  @Builder
+  private cheatRowBuilder(item: CheatListItem) {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          Text(item.displayTitle)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().onSurface)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (!item.isBuiltIn) {
+            Text(this.cheatsUseChinese ? '自定义' : 'Custom')
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSecondaryContainer)
+              .backgroundColor(this.p().secondaryContainer)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(8)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (item.subtitle.length > 0) {
+          Text(item.subtitle)
+            .fontSize(11)
+            .lineHeight(15)
+            .fontColor(this.p().onSurfaceVariant)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+
+        if (item.comments.length > 0) {
+          Text(item.comments)
+            .fontSize(11)
+            .lineHeight(15)
+            .fontColor(this.p().outline)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .onClick(() => {
+        this.onToggleCheat(item, !item.enabled);
+      })
+
+      if (!item.isBuiltIn && item.engineIndex >= 0) {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_settings'))
+            .width(15)
+            .height(15)
+            .fillColor(this.p().onSurfaceVariant)
+        }
+        .width(28)
+        .height(28)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(`编辑作弊码 ${item.displayTitle}`)
+        .onClick(() => {
+          this.openEditCheatEditor(item);
+        })
+      }
+
+      Toggle({ type: ToggleType.Switch, isOn: item.enabled })
+        .selectedColor(this.p().primary)
+        .accessibilityText(item.displayTitle)
+        .onChange((checked: boolean) => {
+          if (checked !== item.enabled) {
+            this.onToggleCheat(item, checked);
+          }
+        })
+    }
+    .width('100%')
+    .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(item.enabled ? this.p().surfaceVariant : this.p().surface)
+    .border({
+      width: 1,
+      color: item.enabled ? this.p().primary : this.p().outlineVariant,
+    })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private cheatEditorContentBuilder() {
+    Scroll() {
+      Column({ space: 10 }) {
+        Text(this.cheatsUseChinese
+          ? '支持 Gateway / Action Replay 格式，每行格式：XXXXXXXX YYYYYYYY'
+          : 'Gateway / Action Replay format: XXXXXXXX YYYYYYYY per line')
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.p().onSurfaceVariant)
+          .width('100%')
+
+        Column({ space: 4 }) {
+          Text(this.cheatsUseChinese ? '名称' : 'Name')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().onSurface)
+            .width('100%')
+
+          TextInput({
+            text: this.cheatInputName,
+            placeholder: this.cheatsUseChinese ? '例如：无限生命' : 'e.g. Infinite Health',
+          })
+            .height(38)
+            .fontSize(13)
+            .fontColor(this.p().onSurface)
+            .placeholderColor(this.p().outline)
+            .backgroundColor(this.p().surfaceVariant)
+            .borderRadius(10)
+            .padding({ left: 10, right: 10 })
+            .onChange((val: string) => {
+              this.cheatInputName = val;
+              this.cheatInputError = '';
+            })
+        }
+        .width('100%')
+
+        Column({ space: 4 }) {
+          Text(this.cheatsUseChinese ? '作弊代码' : 'Cheat Code')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().onSurface)
+            .width('100%')
+
+          TextArea({
+            text: this.cheatInputCode,
+            placeholder: 'D3000000 08000000\n20841205 000000FA\nD2000000 00000000',
+          })
+            .height(150)
+            .fontSize(12)
+            .fontColor(this.p().onSurface)
+            .placeholderColor(this.p().outline)
+            .backgroundColor(this.p().surfaceVariant)
+            .borderRadius(10)
+            .padding(10)
+            .onChange((val: string) => {
+              this.cheatInputCode = val;
+              this.cheatInputError = '';
+            })
+        }
+        .width('100%')
+
+        Column({ space: 4 }) {
+          Text(this.cheatsUseChinese ? '备注（可选）' : 'Notes (optional)')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().onSurface)
+            .width('100%')
+
+          TextInput({
+            text: this.cheatInputComments,
+            placeholder: this.cheatsUseChinese ? '例如：按住 L+R 生效' : 'e.g. Hold L+R to activate',
+          })
+            .height(38)
+            .fontSize(13)
+            .fontColor(this.p().onSurface)
+            .placeholderColor(this.p().outline)
+            .backgroundColor(this.p().surfaceVariant)
+            .borderRadius(10)
+            .padding({ left: 10, right: 10 })
+            .onChange((val: string) => {
+              this.cheatInputComments = val;
+            })
+        }
+        .width('100%')
+
+        if (this.cheatInputError.length > 0) {
+          Text(this.cheatInputError)
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor(this.p().error)
+            .width('100%')
+        }
+
+        Row({ space: 8 }) {
+          if (this.cheatEditorMode === 'edit' && this.editingCheatEngineIndex >= 0) {
+            Button(this.cheatsUseChinese ? '删除' : 'Delete')
+              .type(ButtonType.Capsule)
+              .height(36)
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.p().onErrorContainer)
+              .backgroundColor(this.p().errorContainer)
+              .layoutWeight(1)
+              .onClick(() => {
+                const targetIdx: number = this.editingCheatEngineIndex;
+                this.closeCheatEditor();
+                this.onRemoveCheat(targetIdx);
+              })
+          } else {
+            Button(this.cheatsUseChinese ? '取消' : 'Cancel')
+              .type(ButtonType.Capsule)
+              .height(36)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().onSurface)
+              .backgroundColor(this.p().surface)
+              .border({ width: 1, color: this.p().outlineVariant })
+              .layoutWeight(1)
+              .onClick(() => {
+                this.closeCheatEditor();
+              })
+          }
+
+          Button(this.cheatEditorMode === 'edit'
+            ? (this.cheatsUseChinese ? '保存修改' : 'Save')
+            : (this.cheatsUseChinese ? '保存并启用' : 'Save & Enable'))
+            .type(ButtonType.Capsule)
+            .height(36)
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.p().onPrimary)
+            .backgroundColor(this.p().primary)
+            .layoutWeight(1.4)
+            .onClick(() => {
+              this.submitCheatEditor();
+            })
+        }
+        .width('100%')
+        .padding({ top: 4, bottom: 16 })
+      }
+      .width('100%')
+    }
+    .layoutWeight(1)
+    .scrollBar(BarState.Off)
+  }
+
+  @Builder
+  private cheatsContentBuilder() {
+    Column({ space: 8 }) {
+      // Top header matching gamepadMappingContentBuilder
+      Row({ space: 8 }) {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_back'))
+            .width(20)
+            .height(20)
+            .fillColor(this.p().onSurface)
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(this.cheatEditorMode.length > 0 ? '返回作弊码列表' : '返回抽屉菜单')
+        .onClick(() => {
+          if (this.cheatEditorMode.length > 0) {
+            this.closeCheatEditor();
+          } else {
+            this.onCloseCheats();
+          }
+        })
+
+        Column({ space: 1 }) {
+          Text(this.cheatEditorMode === 'add'
+            ? (this.cheatsUseChinese ? '添加作弊码' : 'Add Cheat')
+            : (this.cheatEditorMode === 'edit'
+              ? (this.cheatsUseChinese ? '编辑作弊码' : 'Edit Cheat')
+              : (this.cheatsUseChinese ? '作弊码' : 'Cheats')))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.p().onSurface)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          if (this.cheatEditorMode.length === 0 && this.activeTitleId.length > 0) {
+            Text(this.activeTitleId)
+              .fontSize(11)
+              .fontColor(this.p().onSurfaceVariant)
+              .maxLines(1)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.cheatEditorMode.length === 0) {
+          Button(this.cheatsUseChinese ? '+ 添加' : '+ Add')
+            .type(ButtonType.Capsule)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.p().onSecondaryContainer)
+            .backgroundColor(this.p().secondaryContainer)
+            .onClick(() => {
+              this.openAddCheatEditor();
+            })
+        } else {
+          Button(this.cheatsUseChinese ? '取消' : 'Cancel')
+            .type(ButtonType.Capsule)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .fontSize(12)
+            .fontColor(this.p().onSurfaceVariant)
+            .backgroundColor(this.p().surfaceVariant)
+            .onClick(() => {
+              this.closeCheatEditor();
+            })
+        }
+      }
+      .width('100%')
+
+      if (this.cheatEditorMode.length > 0) {
+        this.cheatEditorContentBuilder()
+      } else {
+        // Search box
+        Row({ space: 6 }) {
+          Image($r('app.media.ic_search'))
+            .width(16)
+            .height(16)
+            .fillColor(this.p().onSurfaceVariant)
+
+          TextInput({
+            text: this.cheatSearchQuery,
+            placeholder: this.cheatsUseChinese ? '搜索作弊码（支持中/英文）...' : 'Search cheats...',
+          })
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(12)
+            .fontColor(this.p().onSurface)
+            .placeholderColor(this.p().outline)
+            .backgroundColor(Color.Transparent)
+            .padding({ left: 2, right: 2 })
+            .onChange((val: string) => {
+              this.cheatSearchQuery = val;
+            })
+
+          if (this.cheatSearchQuery.length > 0) {
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.ic_clear'))
+                .width(14)
+                .height(14)
+                .fillColor(this.p().onSurfaceVariant)
+            }
+            .width(24)
+            .height(24)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText('清空搜索')
+            .onClick(() => {
+              this.cheatSearchQuery = '';
+            })
+          }
+        }
+        .width('100%')
+        .height(36)
+        .padding({ left: 10, right: 6 })
+        .borderRadius(18)
+        .backgroundColor(this.p().surfaceVariant)
+        .alignItems(VerticalAlign.Center)
+
+        // Filter chips + Disable All
+        Row({ space: 6 }) {
+          Button(this.cheatsUseChinese
+            ? `全部 (${this.cheatsList.length})`
+            : `All (${this.cheatsList.length})`)
+            .type(ButtonType.Capsule)
+            .height(28)
+            .padding({ left: 10, right: 10 })
+            .fontSize(11)
+            .fontWeight(!this.cheatFilterEnabledOnly ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(!this.cheatFilterEnabledOnly ? this.p().onPrimary : this.p().onSurfaceVariant)
+            .backgroundColor(!this.cheatFilterEnabledOnly ? this.p().primary : this.p().surfaceVariant)
+            .onClick(() => {
+              this.cheatFilterEnabledOnly = false;
+            })
+
+          Button(this.cheatsUseChinese
+            ? `已启用 (${this.getEnabledCheatsCount()})`
+            : `Enabled (${this.getEnabledCheatsCount()})`)
+            .type(ButtonType.Capsule)
+            .height(28)
+            .padding({ left: 10, right: 10 })
+            .fontSize(11)
+            .fontWeight(this.cheatFilterEnabledOnly ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.cheatFilterEnabledOnly ? this.p().onPrimary : this.p().onSurfaceVariant)
+            .backgroundColor(this.cheatFilterEnabledOnly ? this.p().primary : this.p().surfaceVariant)
+            .onClick(() => {
+              this.cheatFilterEnabledOnly = true;
+            })
+
+          Blank()
+
+          if (this.getEnabledCheatsCount() > 0) {
+            Button(this.cheatsUseChinese ? '全部关闭' : 'Disable All')
+              .type(ButtonType.Capsule)
+              .height(28)
+              .padding({ left: 10, right: 10 })
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().error)
+              .backgroundColor(Color.Transparent)
+              .onClick(() => {
+                this.onDisableAllCheats();
+              })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // Built-in DB banner
+        Row({ space: 6 }) {
+          if (this.cheatsLoading) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color(this.p().primary)
+            Text(this.cheatsUseChinese ? '正在加载内置作弊码库...' : 'Loading built-in cheats database...')
+              .fontSize(11)
+              .fontColor(this.p().onSurfaceVariant)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else if (this.builtInCheatsCount > 0) {
+            Text(this.cheatsUseChinese
+              ? `内置 Sharkive 库 · 已匹配 ${this.builtInCheatsCount} 项`
+              : `Built-in Sharkive DB · ${this.builtInCheatsCount} matched`)
+              .fontSize(11)
+              .fontColor(this.p().onSurfaceVariant)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.cheatsUseChinese ? '实时生效' : 'Live')
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.p().onSecondaryContainer)
+              .backgroundColor(this.p().secondaryContainer)
+              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+              .borderRadius(8)
+          } else {
+            Text(this.cheatsUseChinese
+              ? '内置库未收录此游戏 · 可点右上角手动添加'
+              : 'No built-in cheats for this title · Tap + Add')
+              .fontSize(11)
+              .fontColor(this.p().onSurfaceVariant)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(10)
+        .backgroundColor(this.p().surfaceVariant)
+        .alignItems(VerticalAlign.Center)
+
+        // Virtualized cheats list
+        if (this.getFilteredCheats().length === 0) {
+          Column({ space: 6 }) {
+            Text(this.cheatsLoading
+              ? (this.cheatsUseChinese ? '加载中...' : 'Loading...')
+              : (this.cheatFilterEnabledOnly
+                ? (this.cheatsUseChinese ? '暂未启用任何作弊码' : 'No cheats enabled')
+                : (this.cheatSearchQuery.trim().length > 0
+                  ? (this.cheatsUseChinese ? '没有匹配的作弊码' : 'No matching cheats')
+                  : (this.cheatsUseChinese ? '暂无作弊码，可点击右上角「+ 添加」' : 'No cheats yet. Tap "+ Add" to create one.'))))
+              .fontSize(12)
+              .fontColor(this.p().onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .padding({ left: 12, right: 12 })
+        } else {
+          List({ space: 6 }) {
+            ForEach(this.getFilteredCheats(), (item: CheatListItem) => {
+              ListItem() {
+                this.cheatRowBuilder(item)
+              }
+            }, (item: CheatListItem) => `${item.key}_${item.enabled}_${item.engineIndex}`)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .padding({ bottom: 12 })
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   build() {
     Stack({ alignContent: Alignment.Start }) {
       // Translucent scrim backdrop: tap outside to close drawer & resume
@@ -951,6 +1601,12 @@ export struct InGameMenu {
           }
           if (this.showGamepadMappingModal) {
             this.onCloseGamepadMapping();
+          } else if (this.showCheatsPanel) {
+            if (this.cheatEditorMode.length > 0) {
+              this.closeCheatEditor();
+            } else {
+              this.onCloseCheats();
+            }
           } else {
             this.onResume();
           }
@@ -960,6 +1616,8 @@ export struct InGameMenu {
       Column() {
         if (this.showGamepadMappingModal) {
           this.gamepadMappingContentBuilder()
+        } else if (this.showCheatsPanel) {
+          this.cheatsContentBuilder()
         } else {
           this.mainDrawerContentBuilder()
         }
