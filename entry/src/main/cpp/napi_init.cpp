@@ -1789,6 +1789,115 @@ napi_value UninstallTitle(napi_env env, napi_callback_info info) {
     return MakeBool(env, AzaharOhos::UninstallTitle(tid));
 }
 
+// getActiveTitleId(): string
+napi_value GetActiveTitleId(napi_env env, napi_callback_info /*info*/) {
+    return MakeString(env, AzaharOhos::CoreRunner::GetInstance().GetActiveTitleId());
+}
+
+// getCheats(): CheatEntryInfo[]
+napi_value GetCheats(napi_env env, napi_callback_info /*info*/) {
+    const auto cheats = AzaharOhos::CoreRunner::GetInstance().GetCheats();
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, cheats.size(), &arr) != napi_ok) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < cheats.size(); ++i) {
+        napi_value obj = nullptr;
+        if (napi_create_object(env, &obj) != napi_ok) {
+            return nullptr;
+        }
+        napi_set_named_property(env, obj, "index", MakeInt32(env, cheats[i].index));
+        napi_set_named_property(env, obj, "name", MakeString(env, cheats[i].name));
+        napi_set_named_property(env, obj, "code", MakeString(env, cheats[i].code));
+        napi_set_named_property(env, obj, "comments", MakeString(env, cheats[i].comments));
+        napi_set_named_property(env, obj, "enabled", MakeBool(env, cheats[i].enabled));
+        napi_set_element(env, arr, static_cast<uint32_t>(i), obj);
+    }
+    return arr;
+}
+
+// setCheatEnabled(index: number, enabled: boolean): boolean
+napi_value SetCheatEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    int32_t index = -1;
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        napi_get_value_int32(env, argv[0], &index) != napi_ok ||
+        napi_get_value_bool(env, argv[1], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setCheatEnabled expects (number, boolean)");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().SetCheatEnabled(index, enabled));
+}
+
+// setAllCheatsEnabled(enabled: boolean): boolean
+napi_value SetAllCheatsEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        napi_get_value_bool(env, argv[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setAllCheatsEnabled expects (boolean)");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().SetAllCheatsEnabled(enabled));
+}
+
+// addCheat(name: string, code: string, comments: string, enabled: boolean): number
+napi_value AddCheat(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4] = {nullptr, nullptr, nullptr, nullptr};
+    std::string name;
+    std::string code;
+    std::string comments;
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 4 ||
+        !GetStdStringArg(env, argv[0], name) || !GetStdStringArg(env, argv[1], code) ||
+        !GetStdStringArg(env, argv[2], comments) ||
+        napi_get_value_bool(env, argv[3], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "addCheat expects (string, string, string, boolean)");
+        return nullptr;
+    }
+    return MakeInt32(env,
+                     AzaharOhos::CoreRunner::GetInstance().AddCheat(name, code, comments, enabled));
+}
+
+// updateCheat(index: number, name: string, code: string, comments: string, enabled: boolean): boolean
+napi_value UpdateCheat(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    int32_t index = -1;
+    std::string name;
+    std::string code;
+    std::string comments;
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 5 ||
+        napi_get_value_int32(env, argv[0], &index) != napi_ok ||
+        !GetStdStringArg(env, argv[1], name) || !GetStdStringArg(env, argv[2], code) ||
+        !GetStdStringArg(env, argv[3], comments) ||
+        napi_get_value_bool(env, argv[4], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr,
+                              "updateCheat expects (number, string, string, string, boolean)");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().UpdateCheat(index, name, code,
+                                                                           comments, enabled));
+}
+
+// removeCheat(index: number): boolean
+napi_value RemoveCheat(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    int32_t index = -1;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+        napi_get_value_int32(env, argv[0], &index) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "removeCheat expects (number)");
+        return nullptr;
+    }
+    return MakeBool(env, AzaharOhos::CoreRunner::GetInstance().RemoveCheat(index));
+}
+
 // getRuntimeStats(): RuntimeStats
 napi_value GetRuntimeStats(napi_env env, napi_callback_info /*info*/) {
     const auto stats = AzaharOhos::CoreRunner::GetInstance().GetRuntimeStats();
@@ -1966,6 +2075,16 @@ static napi_value Init(napi_env env, napi_value exports) {
          nullptr},
         {"parseRomMetadata", nullptr, ParseRomMetadata, nullptr, nullptr, nullptr, napi_default,
          nullptr},
+        {"getActiveTitleId", nullptr, GetActiveTitleId, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"getCheats", nullptr, GetCheats, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setCheatEnabled", nullptr, SetCheatEnabled, nullptr, nullptr, nullptr, napi_default,
+         nullptr},
+        {"setAllCheatsEnabled", nullptr, SetAllCheatsEnabled, nullptr, nullptr, nullptr,
+         napi_default, nullptr},
+        {"addCheat", nullptr, AddCheat, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"updateCheat", nullptr, UpdateCheat, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"removeCheat", nullptr, RemoveCheat, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getRuntimeStats", nullptr, GetRuntimeStats, nullptr, nullptr, nullptr, napi_default,
          nullptr},
     };

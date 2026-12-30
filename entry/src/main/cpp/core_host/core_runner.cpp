@@ -32,6 +32,9 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
+#include "core/cheats/cheat_base.h"
+#include "core/cheats/cheats.h"
+#include "core/cheats/gateway_cheat.h"
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
 #include "core/hle/kernel/kernel.h"
@@ -104,6 +107,103 @@ std::string StripTrailingSlashes(const std::string& raw_path) {
         clean.pop_back();
     }
     return clean;
+}
+
+std::string TrimAsciiWhitespace(const std::string& raw) {
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) {
+        ++start;
+    }
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+        --end;
+    }
+    return raw.substr(start, end - start);
+}
+
+std::string SanitizeCheatName(const std::string& raw) {
+    std::string s = raw;
+    for (char& ch : s) {
+        if (ch == '\r' || ch == '\n') {
+            ch = ' ';
+        }
+    }
+    return TrimAsciiWhitespace(s);
+}
+
+std::string SanitizeCheatComments(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const char ch = raw[i];
+        if (ch == '\r') {
+            if (i + 1 < raw.size() && raw[i + 1] == '\n') {
+                ++i;
+            }
+            out.push_back('\n');
+        } else {
+            out.push_back(ch);
+        }
+    }
+    while (!out.empty() && out.back() == '\n') {
+        out.pop_back();
+    }
+    return out;
+}
+
+bool IsHex8(const std::string& token) {
+    if (token.size() != 8) {
+        return false;
+    }
+    for (char ch : token) {
+        if (!std::isxdigit(static_cast<unsigned char>(ch))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool NormalizeGatewayCheatCode(const std::string& raw_code, std::string& out_normalized) {
+    out_normalized.clear();
+    size_t pos = 0;
+    size_t valid_lines = 0;
+    while (pos <= raw_code.size()) {
+        const size_t next = raw_code.find('\n', pos);
+        std::string line = (next == std::string::npos) ? raw_code.substr(pos)
+                                                       : raw_code.substr(pos, next - pos);
+        line = TrimAsciiWhitespace(line);
+        if (!line.empty()) {
+            // Expect two 8-digit hex words separated by whitespace
+            size_t split = 0;
+            while (split < line.size() && !std::isspace(static_cast<unsigned char>(line[split]))) {
+                ++split;
+            }
+            const std::string left = line.substr(0, split);
+            const std::string right = TrimAsciiWhitespace(line.substr(split));
+            if (!IsHex8(left) || !IsHex8(right)) {
+                return false;
+            }
+            std::string formatted;
+            formatted.reserve(17);
+            for (char ch : left) {
+                formatted.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            }
+            formatted.push_back(' ');
+            for (char ch : right) {
+                formatted.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            }
+            if (valid_lines > 0) {
+                out_normalized.push_back('\n');
+            }
+            out_normalized += formatted;
+            ++valid_lines;
+        }
+        if (next == std::string::npos) {
+            break;
+        }
+        pos = next + 1;
+    }
+    return valid_lines > 0;
 }
 
 void EnsureUserSubdirectories() {
@@ -1966,6 +2066,165 @@ std::vector<SaveStateSlotInfo> CoreRunner::ListSaveStates() const {
     return slots;
 }
 
+std::string CoreRunner::GetActiveTitleId() const {
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return {};
+    }
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    if (tid == 0) {
+        return {};
+    }
+    return fmt::format("{:016X}", tid);
+}
+
+std::vector<CheatEntryInfo> CoreRunner::GetCheats() const {
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return {};
+    }
+    const auto cheats = Core::System::GetInstance().CheatEngine().GetCheats();
+    std::vector<CheatEntryInfo> out;
+    out.reserve(cheats.size());
+    for (size_t i = 0; i < cheats.size(); ++i) {
+        if (!cheats[i]) {
+            continue;
+        }
+        CheatEntryInfo entry{};
+        entry.index = static_cast<int32_t>(i);
+        entry.name = cheats[i]->GetName();
+        entry.code = cheats[i]->GetCode();
+        while (!entry.code.empty() && entry.code.back() == '\n') {
+            entry.code.pop_back();
+        }
+        entry.comments = cheats[i]->GetComments();
+        while (!entry.comments.empty() && entry.comments.back() == '\n') {
+            entry.comments.pop_back();
+        }
+        entry.enabled = cheats[i]->IsEnabled();
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+bool CoreRunner::SetCheatEnabled(int32_t index, bool enabled) {
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire) || index < 0) {
+        return false;
+    }
+    auto& engine = Core::System::GetInstance().CheatEngine();
+    const auto cheats = engine.GetCheats();
+    const size_t idx = static_cast<size_t>(index);
+    if (idx >= cheats.size() || !cheats[idx]) {
+        return false;
+    }
+    cheats[idx]->SetEnabled(enabled);
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    engine.SaveCheatFile(tid);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "SetCheatEnabled tid=%{public}016llX idx=%{public}d enabled=%{public}d",
+                 static_cast<unsigned long long>(tid), index, enabled ? 1 : 0);
+    return true;
+}
+
+bool CoreRunner::SetAllCheatsEnabled(bool enabled) {
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    auto& engine = Core::System::GetInstance().CheatEngine();
+    const auto cheats = engine.GetCheats();
+    for (const auto& cheat : cheats) {
+        if (cheat) {
+            cheat->SetEnabled(enabled);
+        }
+    }
+    if (!cheats.empty()) {
+        const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+        engine.SaveCheatFile(tid);
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "SetAllCheatsEnabled tid=%{public}016llX enabled=%{public}d count=%{public}zu",
+                     static_cast<unsigned long long>(tid), enabled ? 1 : 0, cheats.size());
+    }
+    return true;
+}
+
+int32_t CoreRunner::AddCheat(const std::string& name, const std::string& code,
+                             const std::string& comments, bool enabled) {
+    const std::string clean_name = SanitizeCheatName(name);
+    std::string normalized_code;
+    if (clean_name.empty() || !NormalizeGatewayCheatCode(code, normalized_code)) {
+        return -1;
+    }
+    const std::string clean_comments = SanitizeCheatComments(comments);
+
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return -1;
+    }
+    auto& engine = Core::System::GetInstance().CheatEngine();
+    auto cheat =
+        std::make_shared<Cheats::GatewayCheat>(clean_name, normalized_code, clean_comments);
+    cheat->SetEnabled(enabled);
+    engine.AddCheat(std::move(cheat));
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    engine.SaveCheatFile(tid);
+    const int32_t new_index = static_cast<int32_t>(engine.GetCheats().size()) - 1;
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "AddCheat tid=%{public}016llX idx=%{public}d enabled=%{public}d name=%{public}s",
+                 static_cast<unsigned long long>(tid), new_index, enabled ? 1 : 0,
+                 clean_name.c_str());
+    return new_index;
+}
+
+bool CoreRunner::UpdateCheat(int32_t index, const std::string& name, const std::string& code,
+                             const std::string& comments, bool enabled) {
+    const std::string clean_name = SanitizeCheatName(name);
+    std::string normalized_code;
+    if (index < 0 || clean_name.empty() || !NormalizeGatewayCheatCode(code, normalized_code)) {
+        return false;
+    }
+    const std::string clean_comments = SanitizeCheatComments(comments);
+
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    auto& engine = Core::System::GetInstance().CheatEngine();
+    const size_t idx = static_cast<size_t>(index);
+    if (idx >= engine.GetCheats().size()) {
+        return false;
+    }
+    auto cheat =
+        std::make_shared<Cheats::GatewayCheat>(clean_name, normalized_code, clean_comments);
+    cheat->SetEnabled(enabled);
+    engine.UpdateCheat(idx, std::move(cheat));
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    engine.SaveCheatFile(tid);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "UpdateCheat tid=%{public}016llX idx=%{public}d enabled=%{public}d",
+                 static_cast<unsigned long long>(tid), index, enabled ? 1 : 0);
+    return true;
+}
+
+bool CoreRunner::RemoveCheat(int32_t index) {
+    std::scoped_lock lock(cheats_api_mutex_);
+    if (!session_loaded_.load(std::memory_order_acquire) || index < 0) {
+        return false;
+    }
+    auto& engine = Core::System::GetInstance().CheatEngine();
+    const size_t idx = static_cast<size_t>(index);
+    if (idx >= engine.GetCheats().size()) {
+        return false;
+    }
+    engine.RemoveCheat(idx);
+    const uint64_t tid = active_title_id_.load(std::memory_order_acquire);
+    engine.SaveCheatFile(tid);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "RemoveCheat tid=%{public}016llX idx=%{public}d",
+                 static_cast<unsigned long long>(tid), index);
+    return true;
+}
+
 void CoreRunner::PresentThreadMain() {
     Common::SetCurrentThreadName("AzaharGLPresent");
     while (!present_stop_.load(std::memory_order_acquire)) {
@@ -2029,6 +2288,10 @@ void CoreRunner::EmulationThreadMain(std::string rom_source, std::string display
     auto cleanup = [&]() {
         session_loaded_.store(false, std::memory_order_release);
         active_title_id_.store(0, std::memory_order_release);
+        {
+            // Drain any in-flight NAPI CheatEngine call before shutting down Core::System
+            std::scoped_lock clock(cheats_api_mutex_);
+        }
         {
             std::scoped_lock plock(pause_mutex_);
             CancelPendingSaveStateLocked("模拟线程已退出，即时存档任务已取消",

@@ -195,6 +195,14 @@ export interface SaveStateSlotInfo {
   status: string;
 }
 
+export interface CheatEntryInfo {
+  index: number;
+  name: string;
+  code: string;
+  comments: string;
+  enabled: boolean;
+}
+
 export interface RomMetadata {
   ok: boolean;
   errorCode: number;
@@ -440,4 +448,26 @@ export const installCia: (
 export const getInstalledAppContentPath: (titleId: string) => string;
 /** Removes installed content of the app plus its update/DLC. Save data is kept. */
 export const uninstallTitle: (titleId: string) => boolean;
+
+/** Active emulation session 16-digit uppercase hex Title ID, or empty string when idle. */
+export const getActiveTitleId: () => string;
+/** Lists cheats currently loaded in Azahar's CheatEngine for the active game. */
+export const getCheats: () => CheatEntryInfo[];
+/** Toggles a cheat by engine index and persists to cheats/<TitleID>.txt. */
+export const setCheatEnabled: (index: number, enabled: boolean) => boolean;
+/** Enables or disables all cheats currently in CheatEngine and persists. */
+export const setAllCheatsEnabled: (enabled: boolean) => boolean;
+/** Validates and adds a Gateway/AR cheat to CheatEngine; returns new engine index or -1 on error. */
+export const addCheat: (name: string, code: string, comments: string, enabled: boolean) => number;
+/** Updates an existing cheat at engine index and persists. */
+export const updateCheat: (
+  index: number,
+  name: string,
+  code: string,
+  comments: string,
+  enabled: boolean
+) => boolean;
+/** Removes an existing cheat at engine index and persists. */
+export const removeCheat: (index: number) => boolean;
+
 export const getRuntimeStats: () => RuntimeStats;

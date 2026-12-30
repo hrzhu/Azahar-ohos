@@ -79,6 +79,14 @@ struct SaveStateSlotInfo {
     std::string status{"empty"}; // "empty" | "ok" | "outdated"
 };
 
+struct CheatEntryInfo {
+    int32_t index{0};
+    std::string name;
+    std::string code;
+    std::string comments;
+    bool enabled{false};
+};
+
 struct RuntimeStats {
     int32_t state{static_cast<int32_t>(RunnerState::Idle)};
     int32_t backend{static_cast<int32_t>(GraphicsBackend::Vulkan)};
@@ -235,6 +243,19 @@ public:
     bool DeleteSaveState(int32_t slot);
     std::vector<SaveStateSlotInfo> ListSaveStates() const;
 
+    /// Active session 16-digit uppercase hex Title ID (empty when idle or title ID is 0)
+    std::string GetActiveTitleId() const;
+
+    /// Thread-safe runtime CheatEngine accessors (persist automatically to cheats/<TitleID>.txt)
+    std::vector<CheatEntryInfo> GetCheats() const;
+    bool SetCheatEnabled(int32_t index, bool enabled);
+    bool SetAllCheatsEnabled(bool enabled);
+    int32_t AddCheat(const std::string& name, const std::string& code,
+                     const std::string& comments, bool enabled);
+    bool UpdateCheat(int32_t index, const std::string& name, const std::string& code,
+                     const std::string& comments, bool enabled);
+    bool RemoveCheat(int32_t index);
+
     RuntimeStats GetRuntimeStats() const;
 
     /// Exclusive non-emulation tasks (e.g. CIA install). Fails while a session is active; while
@@ -316,6 +337,8 @@ private:
 
     // Leaf lock guarding paths and human-readable status/error strings
     mutable std::mutex state_mutex_;
+    // Serializes runtime CheatEngine mutations and teardown synchronization
+    mutable std::mutex cheats_api_mutex_;
     std::string files_dir_;
     std::string roms_dir_;
     std::string user_dir_;
