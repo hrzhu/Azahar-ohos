@@ -105,7 +105,7 @@ export struct HomeOptionsView {
             .height(104)
             .borderRadius(26)
             .objectFit(ImageFit.Cover)
-            .accessibilityText('素荣 应用图标')
+            .accessibilityText('素荣3DS 应用图标')
         }
         .width('100%')
         .padding({ top: this.topAvoidVp + 28, bottom: 28 })

@@ -24,7 +24,7 @@ const TAG = 'SurongUserDir';
 
 const FOLDER_AUTH_SYSCAP: string = 'SystemCapability.FileManagement.AppFileService.FolderAuthorization';
 
-export const PUBLIC_DISPLAY_ROOT: string = '我的手机/Download/素荣';
+export const PUBLIC_DISPLAY_ROOT: string = '我的手机/Download/素荣3DS';
 export const SANDBOX_DISPLAY_ROOT: string = '应用沙箱/files/surong';
 
 export interface EnsurePublicDirResult {
@@ -353,7 +353,7 @@ async function executeEnsurePublicDownloadDirectory(
 }
 
 /**
- * Acquires the app's public Download folder (`我的手机/Download/素荣`, underlying
+ * Acquires the app's public Download folder (`我的手机/Download/素荣3DS`, underlying
  * `Download/com.hachi.surong`) via `DocumentPickerMode.DOWNLOAD` without folder-picker UI,
  * verifies native C++ POSIX read/write/mkdir/rename/opendir capability, and switches
  * CoreRunner's user directory + log backend to it.

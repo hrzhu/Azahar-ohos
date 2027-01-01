@@ -36,7 +36,7 @@ const OPEN_SOURCE_CREDITS: CreditItem[] = [
 @Entry
 @Component
 struct AboutPage {
-  @State versionName: string = '1.0.1';
+  @State versionName: string = '1.0.2';
   @State versionCode: number = 0;
   @State topAvoidVp: number = 0;
   @State bottomAvoidVp: number = 0;
@@ -130,7 +130,7 @@ struct AboutPage {
       }
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'getBundleInfoForSelfSync failed: %{public}s', JSON.stringify(err));
-      this.versionName = '1.0.1';
+      this.versionName = '1.0.2';
       this.versionCode = 0;
     }
   }
@@ -235,9 +235,9 @@ struct AboutPage {
               .height(104)
               .borderRadius(26)
               .objectFit(ImageFit.Cover)
-              .accessibilityText('素荣 应用图标')
+              .accessibilityText('素荣3DS 应用图标')
 
-            Text('素荣')
+            Text('素荣3DS')
               .fontSize(20)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.p().onSurface)
@@ -250,13 +250,13 @@ struct AboutPage {
 
           // About & Non-official Port Declaration
           Column({ space: 6 }) {
-            Text('关于素荣')
+            Text('关于素荣3DS')
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.p().onSurface)
               .width('100%')
 
-            Text('素荣（包名 com.hachi.surong）是基于上游 Azahar 开源项目（Tag 2127.1.1）的非官方 HarmonyOS NEXT 单机移植版本，与上游官方团队无隶属关系；采用 FastInterp 纯软件解释器，无 JIT 依赖。')
+            Text('素荣3DS（包名 com.hachi.surong）是基于上游 Azahar 开源项目（Tag 2127.1.1）的非官方 HarmonyOS NEXT 单机移植版本，与上游官方团队无隶属关系；采用 FastInterp 纯软件解释器，无 JIT 依赖。')
               .fontSize(14)
               .lineHeight(20)
               .fontColor(this.p().onSurfaceVariant)

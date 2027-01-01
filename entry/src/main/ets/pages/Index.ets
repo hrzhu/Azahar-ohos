@@ -295,7 +295,7 @@ struct Index {
     this.refreshSandboxRoms();
     this.isLoading = false;
 
-    // One-step automatic setup of public Download/素荣 directory (DocumentPickerMode.DOWNLOAD)
+    // One-step automatic setup of public Download/素荣3DS directory (DocumentPickerMode.DOWNLOAD)
     // when not yet mounted; gracefully stays in sandbox if declined or unsupported.
     if (ctx !== null && !this.isDisappeared && AppStorage.get<boolean>(APP_STORAGE_NEED_PUBLIC_SETUP) === true) {
       ensurePublicDownloadDirectory(ctx, false).then((res: EnsurePublicDirResult) => {

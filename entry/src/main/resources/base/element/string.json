@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "素荣 — HarmonyOS NEXT 本地离线 3DS 模拟器"
+      "value": "素荣3DS — HarmonyOS NEXT 本地离线 3DS 模拟器"
     },
     {
       "name": "EntryAbility_desc",
@@ -10,7 +10,7 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "素荣"
+      "value": "素荣3DS"
     }
   ]
 }

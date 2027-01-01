@@ -133,7 +133,7 @@ struct SettingsPage {
   @State isExporting: boolean = false;
   @State isClearingLibrary: boolean = false;
   @State libraryEntryCount: number = 0;
-  @State appVersionLabel: string = 'v1.0.1';
+  @State appVersionLabel: string = 'v1.0.2';
   @State activeDialog: SettingsDialogType = '';
 
   @State topAvoidVp: number = 0;
@@ -257,7 +257,7 @@ struct SettingsPage {
         this.appVersionLabel = `v${info.versionName}`;
       }
     } catch {
-      this.appVersionLabel = 'v1.0.1';
+      this.appVersionLabel = 'v1.0.2';
     }
   }
 
@@ -655,7 +655,7 @@ struct SettingsPage {
     if (this.isPublicStorage) {
       this.showInfoDialog(
         '公共数据存储目录',
-        `当前目录：${PUBLIC_DISPLAY_ROOT}\n实际路径：${this.saveOverview.userDir}\n\n可在系统「文件管理 → 浏览 → 我的手机 → Download → 素荣」中直接访问：\n• sdmc/：游戏原生存档与已安装 CIA\n• nand/：系统数据\n• states/：即时存档\n• log/：运行日志（surong_log.txt）\n• cheats/、load/、shaders/、config/\n\n卸载应用不会清除此目录中的存档与日志。`
+        `当前目录：${PUBLIC_DISPLAY_ROOT}\n实际路径：${this.saveOverview.userDir}\n\n可在系统「文件管理 → 浏览 → 我的手机 → Download → 素荣3DS」中直接访问：\n• sdmc/：游戏原生存档与已安装 CIA\n• nand/：系统数据\n• states/：即时存档\n• log/：运行日志（surong_log.txt）\n• cheats/、load/、shaders/、config/\n\n卸载应用不会清除此目录中的存档与日志。`
       );
       return;
     }
@@ -1633,7 +1633,7 @@ struct SettingsPage {
             this.sectionHeaderBuilder({ title: '关于与合规', subtitle: '' })
 
             this.valueRowBuilder({
-              title: '关于素荣',
+              title: '关于素荣3DS',
               description: '离线单机声明、非官方移植说明、开源许可（GPLv3+）与致谢',
               valueText: this.appVersionLabel,
               onTap: () => {

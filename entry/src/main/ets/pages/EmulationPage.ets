@@ -111,7 +111,7 @@ class EmulationSurfaceController extends XComponentController {
 @Entry
 @Component
 struct EmulationPage {
-  @State gameTitle: string = '素荣';
+  @State gameTitle: string = '素荣3DS';
   @State gameIconPath: string = '';
   @State loadingIconBroken: boolean = false;
   @State activeBackend: number = GraphicsBackendValue.VULKAN;
@@ -320,7 +320,7 @@ struct EmulationPage {
         this.gameId = params.gameId ?? '';
         this.romUri = params.uri ?? '';
         this.romFileName = params.fileName ?? '';
-        this.gameTitle = params.title !== undefined && params.title.length > 0 ? params.title : '素荣';
+        this.gameTitle = params.title !== undefined && params.title.length > 0 ? params.title : '素荣3DS';
         this.gameIconPath = params.iconCachePath ?? '';
         this.isSandbox = params.isSandbox === true;
         this.uriAuthPersisted = params.uriAuthPersisted === true;

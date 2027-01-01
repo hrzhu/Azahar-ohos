@@ -68,7 +68,7 @@ interface InlineSwitchRowParams {
  */
 @Component
 export struct InGameMenu {
-  @Prop gameTitle: string = '素荣';
+  @Prop gameTitle: string = '素荣3DS';
   @Prop gameIconPath: string = '';
   @Prop isLandscape: boolean = false;
   @Prop isPaused: boolean = true;
